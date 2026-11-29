@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Network & IPv6 Socket Permissions -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+
+    <!-- Foreground Services (API 28+ base, API 34+ typed foreground service permissions) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <!-- Active Session Notifications (Runtime permission required on Android 13 / API 33+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Two-Way Audio Communication -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <!-- Wake lock to prevent CPU sleep during active remote sessions -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
+    <application
+        android:name=".RonRemoteApplication"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.RonRemote"
+        android:usesCleartextTraffic="false"
+        tools:targetApi="35">
+
+        <!-- Screen 1: Login (Launcher) -->
+        <activity
+            android:name=".user_interface.LoginActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Screen 2: Registration -->
+        <activity
+            android:name=".user_interface.RegisterActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Screen 3: Dashboard -->
+        <activity
+            android:name=".user_interface.DashboardActivity"
+            android:exported="false" />
+
+        <!-- Screen 4: Device List -->
+        <activity
+            android:name=".user_interface.DeviceListActivity"
+            android:exported="false" />
+
+        <!-- Screen 5: Add Device -->
+        <activity
+            android:name=".user_interface.AddDeviceActivity"
+            android:exported="false" />
+
+        <!-- Screen 6: Connection Screen & IPv6 Diagnostics -->
+        <activity
+            android:name=".user_interface.ConnectionActivity"
+            android:exported="false" />
+
+        <!-- Screen 7 & 8: Remote Screen Viewer + Touch Controls -->
+        <activity
+            android:name=".user_interface.RemoteViewerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:screenOrientation="fullUser" />
+
+        <!-- Screen 9: File Manager (Storage Access Framework) -->
+        <activity
+            android:name=".user_interface.FileManagerActivity"
+            android:exported="false" />
+
+        <!-- Screen 10: Audio Controls & Clipboard Sharing -->
+        <activity
+            android:name=".user_interface.AudioControlsActivity"
+            android:exported="false" />
+
+        <!-- Screen 11: Video Quality Settings -->
+        <activity
+            android:name=".user_interface.QualitySettingsActivity"
+            android:exported="false" />
+
+        <!-- Screen 12: Security Settings -->
+        <activity
+            android:name=".user_interface.SecuritySettingsActivity"
+            android:exported="false" />
+
+        <!-- Screen 13: Session History -->
+        <activity
+            android:name=".user_interface.SessionHistoryActivity"
+            android:exported="false" />
+
+        <!-- MediaProjection & Streaming Foreground Service -->
+        <service
+            android:name=".screen_capture.ScreenCaptureService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|microphone|dataSync" />
+
+        <!-- Remote Input AccessibilityService (User-Enabled Only, Visible Session Enforcement) -->
+        <service
+            android:name=".accessibility.RonRemoteAccessibilityService"
+            android:exported="false"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+    </application>
+</manifest>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Core Dark Navy Canvas (60%) -->
+    <color name="navy_canvas">#080C17</color>
+    <color name="navy_surface">#101627</color>
+    <color name="navy_surface_elevated">#172038</color>
+    <color name="navy_border">#253052</color>
+
+    <!-- Neon Purple Accents (10%) -->
+    <color name="purple_accent">#9D4EDD</color>
+    <color name="purple_accent_bright">#B56BFF</color>
+    <color name="purple_accent_dim">#3C1E5C</color>
+
+    <!-- Typography & Neutrals (30%) -->
+    <color name="text_primary">#EDF2FA</color>
+    <color name="text_secondary">#94A3C0</color>
+    <color name="text_muted">#637394</color>
+
+    <!-- Semantic State Colors -->
+    <color name="status_nominal">#22C55E</color>
+    <color name="status_warning">#F59E0B</color>
+    <color name="status_error">#EF4444</color>
+    <color name="status_info">#38BDF8</color>
+</resources>

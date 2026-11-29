@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RonRemote</string>
+    <string name="accessibility_service_label">RonRemote Gesture Control</string>
+    <string name="accessibility_service_description">Allows an authenticated, user-approved remote Android device to perform taps, swipes, scrolls, navigation actions, and text entry during an active RonRemote session. Inactive when no session is running.</string>
+    <string name="channel_session_name">Active Remote Session</string>
+    <string name="channel_session_desc">Persistent notification displayed whenever screen streaming or remote control is active.</string>
+    <string name="action_disconnect">Disconnect</string>
+</resources>

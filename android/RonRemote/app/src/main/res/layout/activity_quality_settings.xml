@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/navy_canvas">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="@dimen/spacing_md">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Video Quality Settings"
+            android:textColor="@color/text_primary"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_surface_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="H.264 Quality Presets"
+                android:textColor="@color/purple_accent_bright"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <RadioGroup
+                android:id="@+id/radio_quality_presets"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp">
+
+                <RadioButton
+                    android:id="@+id/rb_low"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:text="Low — 480p · 15 FPS · 1.2 Mbps"
+                    android:textColor="@color/text_primary" />
+
+                <RadioButton
+                    android:id="@+id/rb_balanced"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:text="Balanced — 720p · 30 FPS · 3.0 Mbps"
+                    android:textColor="@color/text_primary" />
+
+                <RadioButton
+                    android:id="@+id/rb_high"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:text="High — 1080p · 30 FPS · 6.0 Mbps"
+                    android:textColor="@color/text_primary" />
+
+                <RadioButton
+                    android:id="@+id/rb_ultra"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:text="Ultra — Device Max · 60 FPS · 12.0 Mbps"
+                    android:textColor="@color/text_primary" />
+            </RadioGroup>
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switch_adaptive_quality"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="10dp"
+                android:checked="true"
+                android:text="Automatic Adaptive Bitrate (ABR)"
+                android:textColor="@color/text_primary" />
+
+            <TextView
+                android:id="@+id/txt_bitrate_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:fontFamily="monospace"
+                android:text="Target Bitrate: 3.0 Mbps"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/seek_bitrate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:max="120"
+                android:progress="30" />
+
+            <com.ronremote.user_interface.BandwidthGraphView
+                android:id="@+id/view_bandwidth_graph"
+                android:layout_width="match_parent"
+                android:layout_height="96dp"
+                android:layout_marginTop="14dp"
+                android:background="@color/navy_canvas" />
+
+            <Button
+                android:id="@+id/btn_save_quality"
+                style="@style/RonButtonPrimary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="Apply Video Quality Settings" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

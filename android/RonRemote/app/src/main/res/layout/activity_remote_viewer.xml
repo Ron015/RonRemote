@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/navy_canvas">
+
+    <!-- Hardware H.264 Remote Surface with Touch/Swipe/Drag Capture -->
+    <com.ronremote.user_interface.RemoteSurfaceTouchView
+        android:id="@+id/remote_surface_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Compact Top Telemetry Strip -->
+    <LinearLayout
+        android:id="@+id/viewer_top_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_alignParentTop="true"
+        android:background="#CC080C17"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="10dp">
+
+        <TextView
+            android:id="@+id/txt_viewer_stats"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:fontFamily="monospace"
+            android:text="720p · 30 fps · 24 ms · 0 dropped"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btn_toggle_touch_panel"
+            style="@style/RonButtonSecondary"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:minHeight="36dp"
+            android:text="Controls" />
+
+        <Button
+            android:id="@+id/btn_viewer_disconnect"
+            style="@style/RonButtonPrimary"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginStart="8dp"
+            android:minHeight="36dp"
+            android:text="End" />
+    </LinearLayout>
+
+    <!-- Screen 8: Touch Controls Overlay -->
+    <include
+        android:id="@+id/touch_controls_panel"
+        layout="@layout/view_touch_controls_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_alignParentBottom="true" />
+</RelativeLayout>

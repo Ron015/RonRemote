@@ -1,0 +1,135 @@
+package com.ronremote.security;
+
+import android.Manifest;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Notification;
+import android.app.Service;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.os.Build;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.view.accessibility.AccessibilityManager;
+
+import androidx.core.content.ContextCompat;
+
+import com.ronremote.accessibility.RonRemoteAccessibilityService;
+
+import java.util.List;
+
+/**
+ * Centralized Android 6.0 (API 23) through Android 15 (API 35) compatibility utilities.
+ */
+public final class CompatUtils {
+
+    private CompatUtils() {}
+
+    public static void startForegroundServiceCompat(Context context, Intent intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    public static void startForegroundWithTypesCompat(
+            Service service,
+            int notificationId,
+            Notification notification,
+            boolean includeProjection,
+            boolean includeMicrophone
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            int serviceTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+            if (includeProjection) {
+                serviceTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            }
+            if (includeMicrophone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    && hasAudioRecordPermission(service)) {
+                serviceTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
+            service.startForeground(notificationId, notification, serviceTypes);
+        } else {
+            service.startForeground(notificationId, notification);
+        }
+    }
+
+    public static boolean hasNotificationPermission(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    public static boolean hasAudioRecordPermission(Context context) {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static boolean supportsGestureDispatch() {
+        // AccessibilityService.dispatchGesture was added in Android 7.0 (API 24)
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N;
+    }
+
+    public static boolean isScopedStorageEnforced() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+    }
+
+    public static boolean requiresSingleUseMediaProjection() {
+        // Android 14 (API 34+) prohibits reusing MediaProjection tokens across sessions
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
+    }
+
+    public static boolean isAccessibilityServiceEnabled(Context context) {
+        AccessibilityManager am = (AccessibilityManager) context.getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (am != null) {
+            List<AccessibilityServiceInfo> enabled = am.getEnabledAccessibilityServiceList(
+                    AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+            );
+            String target = new ComponentName(context, RonRemoteAccessibilityService.class).flattenToShortString();
+            for (AccessibilityServiceInfo info : enabled) {
+                if (target.equals(info.getId()) || info.getId().contains(RonRemoteAccessibilityService.class.getSimpleName())) {
+                    return true;
+                }
+            }
+        }
+        String enabledServices = Settings.Secure.getString(
+                context.getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        );
+        if (TextUtils.isEmpty(enabledServices)) {
+            return false;
+        }
+        String expected = new ComponentName(context, RonRemoteAccessibilityService.class).flattenToString();
+        return enabledServices.contains(expected);
+    }
+
+    public static String findHardwareAvcEncoderName() {
+        MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+        for (MediaCodecInfo info : list.getCodecInfos()) {
+            if (!info.isEncoder()) {
+                continue;
+            }
+            String name = info.getName();
+            boolean isSoftware = name.startsWith("OMX.google.") || name.startsWith("c2.android.");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                isSoftware = !info.isHardwareAccelerated();
+            }
+            if (isSoftware) {
+                continue;
+            }
+            for (String type : info.getSupportedTypes()) {
+                if ("video/avc".equalsIgnoreCase(type)) {
+                    return name;
+                }
+            }
+        }
+        return null;
+    }
+}
