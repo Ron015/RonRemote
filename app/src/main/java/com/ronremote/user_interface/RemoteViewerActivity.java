@@ -59,11 +59,33 @@ public class RemoteViewerActivity extends AppCompatActivity
         SessionManager.getInstance().setObserver(this);
     }
 
+    private SurfaceHolder activeSurfaceHolder;
+    private volatile boolean receivedConfigHeader = false;
+
     @Override
     public void surfaceCreated(@NonNull SurfaceHolder holder) {
+        this.activeSurfaceHolder = holder;
+        startDecoderForSize(currentVideoW, currentVideoH);
+        // Immediately ask Host encoder to resend SPS/PPS + IDR Keyframe so video starts instantly
+        SessionManager.getInstance().requestRemoteKeyFrame();
+        surfaceView.postDelayed(() -> {
+            if (!receivedConfigHeader) {
+                SessionManager.getInstance().requestRemoteKeyFrame();
+            }
+        }, 700L);
+    }
+
+    private synchronized void startDecoderForSize(int width, int height) {
+        if (activeSurfaceHolder == null) return;
+        if (videoDecoder != null) {
+            videoDecoder.stop();
+        }
+        currentVideoW = width;
+        currentVideoH = height;
+        receivedConfigHeader = false;
         videoDecoder = new H264VideoDecoder();
         try {
-            videoDecoder.start(holder.getSurface(), currentVideoW, currentVideoH,
+            videoDecoder.start(activeSurfaceHolder.getSurface(), width, height,
                     (renderedFps, droppedFrames, w, h) -> {
                         currentFps = renderedFps;
                         currentDropped = droppedFrames;
@@ -73,7 +95,8 @@ public class RemoteViewerActivity extends AppCompatActivity
                         updateStatsBanner();
                     });
         } catch (Exception e) {
-            Toast.makeText(this, "H.264 decoder init failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            runOnUiThread(() ->
+                    Toast.makeText(this, "H.264 decoder init failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
         }
     }
 
@@ -81,6 +104,7 @@ public class RemoteViewerActivity extends AppCompatActivity
 
     @Override
     public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
+        activeSurfaceHolder = null;
         if (videoDecoder != null) {
             videoDecoder.stop();
             videoDecoder = null;
@@ -89,7 +113,7 @@ public class RemoteViewerActivity extends AppCompatActivity
 
     @Override
     public void onVideoFrameReceived(byte[] packet) {
-        if (videoDecoder == null || packet == null || packet.length <= 13) return;
+        if (packet == null || packet.length <= 13 || activeSurfaceHolder == null) return;
         ByteBuffer buf = ByteBuffer.wrap(packet);
         byte flags = buf.get();
         long ptsUs = buf.getLong();
@@ -98,10 +122,19 @@ public class RemoteViewerActivity extends AppCompatActivity
         byte[] nal = new byte[buf.remaining()];
         buf.get(nal);
 
-        if (width > 0 && height > 0) {
-            surfaceView.setRemoteVideoDimensions(width, height);
-        }
         boolean isConfig = (flags & 1) != 0;
+        if (width > 0 && height > 0 && (width != currentVideoW || height != currentVideoH)) {
+            startDecoderForSize(width, height);
+            surfaceView.setRemoteVideoDimensions(width, height);
+            if (!isConfig) {
+                SessionManager.getInstance().requestRemoteKeyFrame();
+                return;
+            }
+        }
+        if (videoDecoder == null) return;
+        if (isConfig) {
+            receivedConfigHeader = true;
+        }
         videoDecoder.queueNalUnit(nal, ptsUs, isConfig);
     }
 

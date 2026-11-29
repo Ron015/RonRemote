@@ -63,11 +63,21 @@
                 android:textSize="13sp" />
 
             <Button
-                android:id="@+id/btn_conn_webrtc_ice"
+                android:id="@+id/btn_conn_retry"
                 style="@style/RonButtonSecondary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
+                android:enabled="false"
+                android:text="Retry Direct IPv6" />
+
+            <Button
+                android:id="@+id/btn_conn_webrtc_ice"
+                style="@style/RonButtonSecondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:enabled="false"
                 android:text="Attempt Direct WebRTC IPv6 ICE (No Relay)" />
 
             <Button

@@ -80,6 +80,7 @@ public class WebRtcIpv6Manager {
             boolean isInitiator,
             WebRtcListener listener
     ) {
+        closePeerOnly();
         this.sessionId = sessionId;
         this.localDeviceId = localDeviceId;
         this.listener = listener;
@@ -162,8 +163,12 @@ public class WebRtcIpv6Manager {
                     public void onRemoteSdpOffer(String sdp) {
                         if (!isInitiator && peerConnection != null) {
                             SessionDescription offer = new SessionDescription(SessionDescription.Type.OFFER, sdp);
-                            peerConnection.setRemoteDescription(new SimpleSdpObserver(), offer);
-                            createAnswer();
+                            peerConnection.setRemoteDescription(new SimpleSdpObserver() {
+                                @Override
+                                public void onSetSuccess() {
+                                    createAnswer();
+                                }
+                            }, offer);
                         }
                     }
 
@@ -252,7 +257,11 @@ public class WebRtcIpv6Manager {
         return ipField.contains(":") && !ipField.startsWith("fe80:");
     }
 
-    public void close() {
+    private void closePeerOnly() {
+        if (sessionId != null && signalingListener != null) {
+            signalingRepo.removeWebRtcSignalingListener(sessionId, signalingListener);
+            signalingListener = null;
+        }
         if (controlDataChannel != null) {
             controlDataChannel.close();
             controlDataChannel = null;
@@ -261,9 +270,15 @@ public class WebRtcIpv6Manager {
             peerConnection.close();
             peerConnection = null;
         }
-        if (sessionId != null) {
-            signalingRepo.clearSessionSignaling(sessionId);
+    }
+
+    public void close() {
+        String oldSessionId = this.sessionId;
+        closePeerOnly();
+        if (oldSessionId != null) {
+            signalingRepo.clearSessionSignaling(oldSessionId);
         }
+        this.sessionId = null;
     }
 
     public void release() {

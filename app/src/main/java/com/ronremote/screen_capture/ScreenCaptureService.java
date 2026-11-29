@@ -44,6 +44,11 @@ public class ScreenCaptureService extends Service {
     public static final String EXTRA_PEER_NAME = "extra_peer_name";
 
     private static final int NOTIFICATION_ID = 4102;
+    private static volatile boolean capturing = false;
+
+    public static boolean isCapturing() {
+        return capturing;
+    }
 
     private MediaProjection mediaProjection;
     private VirtualDisplay virtualDisplay;
@@ -199,6 +204,7 @@ public class ScreenCaptureService extends Service {
                     null,
                     null
             );
+            capturing = true;
             SessionManager.getInstance().attachActiveEncoder(encoder);
         } catch (Exception e) {
             tearDownCapture();
@@ -216,6 +222,7 @@ public class ScreenCaptureService extends Service {
     }
 
     private void tearDownCapture() {
+        capturing = false;
         SessionManager.getInstance().attachActiveEncoder(null);
         if (virtualDisplay != null) {
             virtualDisplay.release();

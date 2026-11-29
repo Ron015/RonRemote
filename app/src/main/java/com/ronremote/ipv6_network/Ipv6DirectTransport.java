@@ -102,14 +102,17 @@ public class Ipv6DirectTransport {
     }
 
     /**
-     * Starts an IPv6 ServerSocket on the Host device waiting for an authorized Controller peer.
+     * Starts a dual-stack IPv6 ServerSocket on the Host device waiting for an authorized Controller peer.
+     * Invokes onListening immediately after bind() succeeds so Firebase signaling only marks HOST_READY
+     * once the socket is genuinely accepting connections.
      */
     public void startHostListener(
             int port,
             String localDeviceId,
             String expectedControllerDeviceId,
             String sessionToken,
-            long expiresAtMs
+            long expiresAtMs,
+            Runnable onListening
     ) {
         stop();
         this.localDeviceId = localDeviceId;
@@ -120,11 +123,14 @@ public class Ipv6DirectTransport {
 
         ioPool.execute(() -> {
             try {
-                InetAddress wildcardV6 = InetAddress.getByName("::");
                 serverSocket = new ServerSocket();
                 serverSocket.setReuseAddress(true);
-                serverSocket.bind(new InetSocketAddress(wildcardV6, port));
-                serverSocket.setSoTimeout(30000);
+                serverSocket.bind(new InetSocketAddress(port));
+                serverSocket.setSoTimeout(60000);
+
+                if (onListening != null) {
+                    onListening.run();
+                }
 
                 Socket client = serverSocket.accept();
                 if (!running.get()) {
@@ -136,7 +142,7 @@ public class Ipv6DirectTransport {
             } catch (SocketTimeoutException e) {
                 emitFailure(new DiagnosticResult(
                         DiagnosticCode.ISP_FIREWALL_OR_TIMEOUT,
-                        "No inbound IPv6 peer arrived within 30 seconds.",
+                        "No inbound IPv6 peer arrived within 60 seconds.",
                         "Your carrier or router stateful IPv6 firewall may block unsolicited inbound TCP on port "
                                 + port + ". Try WebRTC IPv6 hole punching or allow port " + port + " in router IPv6 firewall."
                 ));
@@ -154,6 +160,7 @@ public class Ipv6DirectTransport {
 
     /**
      * Initiates an encrypted direct IPv6 connection from the Controller to the Host device.
+     * Automatically retries ConnectException up to 4 times while the Host socket bind settles.
      */
     public void connectDirectToHost(
             Ipv6AddressDetector.Ipv6Snapshot localSnapshot,
@@ -200,47 +207,63 @@ public class Ipv6DirectTransport {
 
         running.set(true);
         ioPool.execute(() -> {
-            try {
-                InetAddress addr = InetAddress.getByName(Ipv6AddressDetector.stripScopeId(targetIpv6));
-                if (!(addr instanceof Inet6Address)) {
+            int maxAttempts = 4;
+            for (int attempt = 1; attempt <= maxAttempts && running.get(); attempt++) {
+                try {
+                    InetAddress addr = InetAddress.getByName(Ipv6AddressDetector.stripScopeId(targetIpv6));
+                    if (!(addr instanceof Inet6Address)) {
+                        emitFailure(new DiagnosticResult(
+                                DiagnosticCode.PEER_NO_GLOBAL_IPV6,
+                                "Resolved address is not IPv6.",
+                                "Direct transport requires an IPv6 endpoint."
+                        ));
+                        return;
+                    }
+                    Socket socket = new Socket();
+                    socket.connect(new InetSocketAddress(addr, targetPort), CONNECT_TIMEOUT_MS);
+                    configureSocket(socket);
+                    performControllerHandshake(socket);
+                    return;
+                } catch (ConnectException e) {
+                    if (attempt < maxAttempts && running.get()) {
+                        try {
+                            Thread.sleep(750L);
+                            continue;
+                        } catch (InterruptedException ie) {
+                            return;
+                        }
+                    }
                     emitFailure(new DiagnosticResult(
-                            DiagnosticCode.PEER_NO_GLOBAL_IPV6,
-                            "Resolved address is not IPv6.",
-                            "Direct transport requires an IPv6 endpoint."
+                            DiagnosticCode.CONNECTION_REFUSED,
+                            "Remote host refused direct IPv6 connection on port " + targetPort + " after " + maxAttempts + " attempts.",
+                            "Confirm the Host tapped 'Approve & Share Screen' on the target device, or tap 'Attempt Direct WebRTC IPv6 ICE (No Relay)' below if a firewall rejects inbound TCP."
                     ));
                     return;
-                }
-                Socket socket = new Socket();
-                socket.connect(new InetSocketAddress(addr, targetPort), CONNECT_TIMEOUT_MS);
-                configureSocket(socket);
-                performControllerHandshake(socket);
-            } catch (SocketTimeoutException e) {
-                emitFailure(new DiagnosticResult(
-                        DiagnosticCode.ISP_FIREWALL_OR_TIMEOUT,
-                        "Direct IPv6 TCP connection timed out (" + CONNECT_TIMEOUT_MS + "ms).",
-                        "Likely caused by a stateful ISP or CPE IPv6 firewall dropping inbound packets to ["
-                                + targetIpv6 + "]:" + targetPort
-                                + ". WebRTC IPv6 ICE hole punching will be attempted without any relay."
-                ));
-            } catch (ConnectException e) {
-                emitFailure(new DiagnosticResult(
-                        DiagnosticCode.CONNECTION_REFUSED,
-                        "Remote host refused direct IPv6 connection on port " + targetPort + ".",
-                        "Confirm RonRemote Host session approval is active on the target device."
-                ));
-            } catch (NoRouteToHostException e) {
-                emitFailure(new DiagnosticResult(
-                        DiagnosticCode.NO_ROUTE_TO_HOST,
-                        "No IPv6 route to [" + targetIpv6 + "].",
-                        "Verify both devices have active global IPv6 routing (2000::/3)."
-                ));
-            } catch (Exception e) {
-                if (running.get()) {
+                } catch (SocketTimeoutException e) {
                     emitFailure(new DiagnosticResult(
-                            DiagnosticCode.DISCONNECTED,
-                            "Direct IPv6 error: " + e.getMessage(),
-                            "Check network status and reconnect."
+                            DiagnosticCode.ISP_FIREWALL_OR_TIMEOUT,
+                            "Direct IPv6 TCP connection timed out (" + CONNECT_TIMEOUT_MS + "ms).",
+                            "Likely caused by a stateful ISP or CPE IPv6 firewall dropping inbound packets to ["
+                                    + targetIpv6 + "]:" + targetPort
+                                    + ". Tap 'Attempt Direct WebRTC IPv6 ICE (No Relay)' below."
                     ));
+                    return;
+                } catch (NoRouteToHostException e) {
+                    emitFailure(new DiagnosticResult(
+                            DiagnosticCode.NO_ROUTE_TO_HOST,
+                            "No IPv6 route to [" + targetIpv6 + "].",
+                            "Verify both devices have active global IPv6 routing (2000::/3)."
+                    ));
+                    return;
+                } catch (Exception e) {
+                    if (running.get()) {
+                        emitFailure(new DiagnosticResult(
+                                DiagnosticCode.DISCONNECTED,
+                                "Direct IPv6 error: " + e.getMessage(),
+                                "Check network status and reconnect."
+                        ));
+                    }
+                    return;
                 }
             }
         });

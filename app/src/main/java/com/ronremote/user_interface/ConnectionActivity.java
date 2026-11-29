@@ -25,6 +25,8 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
 
     private TextView txtState;
     private TextView txtDiagnostic;
+    private Button btnRetry;
+    private Button btnWebRtc;
     private Button btnOpenViewer;
 
     @Override
@@ -36,6 +38,8 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
         TextView txtPeerIpv6 = findViewById(R.id.txt_conn_peer_ipv6);
         txtState = findViewById(R.id.txt_conn_state);
         txtDiagnostic = findViewById(R.id.txt_conn_diagnostic);
+        btnRetry = findViewById(R.id.btn_conn_retry);
+        btnWebRtc = findViewById(R.id.btn_conn_webrtc_ice);
         btnOpenViewer = findViewById(R.id.btn_conn_open_viewer);
 
         DeviceEntity target = new DeviceEntity();
@@ -47,7 +51,12 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
         txtPeerName.setText(target.deviceName != null ? target.deviceName : "Target Device");
         txtPeerIpv6.setText("[" + target.ipv6Address + "]:" + target.ipv6Port);
 
-        findViewById(R.id.btn_conn_webrtc_ice).setOnClickListener(v ->
+        btnRetry.setOnClickListener(v -> {
+            btnRetry.setEnabled(false);
+            SessionManager.getInstance().retryDirectIpv6Connection();
+        });
+
+        btnWebRtc.setOnClickListener(v ->
                 SessionManager.getInstance().startWebRtcIpv6Attempt(true));
 
         btnOpenViewer.setOnClickListener(v ->
@@ -69,6 +78,12 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
             txtDiagnostic.setText(detail);
             boolean ready = stateLabel.startsWith("Connected");
             btnOpenViewer.setEnabled(ready);
+            if (stateLabel.startsWith("Connecting") || stateLabel.startsWith("Retrying")) {
+                btnWebRtc.setEnabled(true);
+            }
+            if (ready) {
+                btnRetry.setEnabled(false);
+            }
         });
     }
 
@@ -78,6 +93,8 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
             txtState.setText("Direct IPv6 Blocked: " + diagnostic.code.name());
             txtDiagnostic.setText(diagnostic.summary + "\n\nRemediation: " + diagnostic.remediation);
             btnOpenViewer.setEnabled(false);
+            btnRetry.setEnabled(true);
+            btnWebRtc.setEnabled(true);
         });
     }
 
@@ -87,6 +104,8 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
             txtState.setText("Disconnected");
             txtDiagnostic.setText(reason);
             btnOpenViewer.setEnabled(false);
+            btnRetry.setEnabled(false);
+            btnWebRtc.setEnabled(false);
         });
     }
 

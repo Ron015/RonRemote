@@ -70,6 +70,7 @@ public class H264VideoEncoder {
     private boolean hardwareAccelerated = false;
 
     private volatile int lastLatencyMs = 0;
+    private volatile byte[] cachedCodecConfig = null;
     private int framesInWindow = 0;
     private int droppedFramesTotal = 0;
     private long bytesInWindow = 0;
@@ -83,6 +84,7 @@ public class H264VideoEncoder {
         this.targetFps = config.fps;
         this.currentBitrateBps = config.bitrateBps;
         this.adaptiveEnabled = config.adaptiveQualityEnabled;
+        this.cachedCodecConfig = null;
 
         MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -127,7 +129,9 @@ public class H264VideoEncoder {
 
                         boolean isConfig = (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
                         boolean isKey = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
-                        if (!isConfig) {
+                        if (isConfig) {
+                            cachedCodecConfig = packet.clone();
+                        } else {
                             framesInWindow++;
                             bytesInWindow += info.size;
                         }
@@ -201,6 +205,19 @@ public class H264VideoEncoder {
         Bundle params = new Bundle();
         params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
         mediaCodec.setParameters(params);
+    }
+
+    /**
+     * Immediately re-emits cached H.264 SPS/PPS headers followed by an IDR sync frame request
+     * so a newly attached RemoteViewerActivity decoder starts rendering without waiting.
+     */
+    public void resendConfigAndKeyFrame() {
+        if (!encoding.get()) return;
+        byte[] configCopy = cachedCodecConfig;
+        if (configCopy != null && listener != null) {
+            listener.onEncodedNalUnit(configCopy, true, false, System.nanoTime() / 1000L);
+        }
+        requestKeyFrame();
     }
 
     public void stop() {

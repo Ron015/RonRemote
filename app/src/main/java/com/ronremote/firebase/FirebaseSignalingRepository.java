@@ -34,8 +34,10 @@ public class FirebaseSignalingRepository {
         public String controllerIpv6;
         public int controllerPort;
         public String targetDeviceId;
+        public String hostIpv6;
+        public int hostPort;
         public String sessionToken;
-        public String status; // PENDING, APPROVED, REJECTED, EXPIRED, ENDED
+        public String status; // PENDING, HOST_READY, APPROVED, WEBRTC_REQUESTED, REJECTED, EXPIRED, ENDED
         public long createdAt;
         public long expiresAt;
 
@@ -66,6 +68,10 @@ public class FirebaseSignalingRepository {
     public interface SessionRequestListener {
         void onIncomingRequest(SessionRequest request);
         void onRequestStatusChanged(SessionRequest request);
+    }
+
+    public interface SingleSessionListener {
+        void onSessionUpdated(SessionRequest request);
     }
 
     public interface WebRtcSignalingListener {
@@ -168,11 +174,49 @@ public class FirebaseSignalingRepository {
                 });
     }
 
+    public void markSessionHostReady(String sessionId, String hostIpv6, int hostPort) {
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+        if (user == null) return;
+        Map<String, Object> updates = new HashMap<>();
+        updates.put("status", "HOST_READY");
+        updates.put("hostIpv6", hostIpv6 == null ? "" : hostIpv6);
+        updates.put("hostPort", hostPort);
+        rootRef.child("users").child(user.getUid()).child("sessions").child(sessionId)
+                .updateChildren(updates);
+    }
+
     public void updateSessionStatus(String sessionId, String status) {
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
         if (user == null) return;
         rootRef.child("users").child(user.getUid()).child("sessions").child(sessionId)
                 .child("status").setValue(status);
+    }
+
+    public ValueEventListener observeSession(String sessionId, SingleSessionListener listener) {
+        String uid = requireUid();
+        DatabaseReference sessionRef = rootRef.child("users").child(uid).child("sessions").child(sessionId);
+        ValueEventListener eventListener = new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                SessionRequest req = snapshot.getValue(SessionRequest.class);
+                if (req != null) {
+                    listener.onSessionUpdated(req);
+                }
+            }
+
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {}
+        };
+        sessionRef.addValueEventListener(eventListener);
+        return eventListener;
+    }
+
+    public void removeSessionListener(String sessionId, ValueEventListener listener) {
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+        if (user != null && sessionId != null && listener != null) {
+            rootRef.child("users").child(user.getUid()).child("sessions").child(sessionId)
+                    .removeEventListener(listener);
+        }
     }
 
     public ChildEventListener listenForSessionRequests(String localDeviceId, SessionRequestListener listener) {
@@ -183,7 +227,8 @@ public class FirebaseSignalingRepository {
             public void onChildAdded(@NonNull DataSnapshot snapshot, String previousChildName) {
                 SessionRequest req = snapshot.getValue(SessionRequest.class);
                 if (req == null) return;
-                if (System.currentTimeMillis() > req.expiresAt) return;
+                long now = System.currentTimeMillis();
+                if (now > req.expiresAt || (now - req.createdAt) > 90_000L) return;
                 if (localDeviceId.equals(req.targetDeviceId) && "PENDING".equals(req.status)) {
                     listener.onIncomingRequest(req);
                 }
@@ -203,6 +248,13 @@ public class FirebaseSignalingRepository {
         };
         sessionsRef.addChildEventListener(childListener);
         return childListener;
+    }
+
+    public void removeSessionRequestsListener(ChildEventListener listener) {
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+        if (user != null && listener != null) {
+            rootRef.child("users").child(user.getUid()).child("sessions").removeEventListener(listener);
+        }
     }
 
     public void publishSdpOffer(String sessionId, String senderDeviceId, String sdp) {
@@ -276,6 +328,14 @@ public class FirebaseSignalingRepository {
         };
         ref.addValueEventListener(valueListener);
         return valueListener;
+    }
+
+    public void removeWebRtcSignalingListener(String sessionId, ValueEventListener listener) {
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+        if (user != null && sessionId != null && listener != null) {
+            rootRef.child("users").child(user.getUid()).child("signaling").child(sessionId)
+                    .removeEventListener(listener);
+        }
     }
 
     public void clearSessionSignaling(String sessionId) {

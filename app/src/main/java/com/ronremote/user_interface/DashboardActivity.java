@@ -159,6 +159,9 @@ public class DashboardActivity extends AppCompatActivity {
     }
 
     private void showConsentDialog(FirebaseSignalingRepository.SessionRequest request) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         new AlertDialog.Builder(this)
                 .setTitle("Incoming Remote Access Request")
                 .setMessage("Authorized device '" + request.controllerName
@@ -168,7 +171,11 @@ public class DashboardActivity extends AppCompatActivity {
                 .setPositiveButton("Approve & Share Screen", (dialog, which) -> {
                     pendingHostRequest = request;
                     SessionManager.getInstance().acceptIncomingHostSession(request);
-                    requestMediaProjectionConsent();
+                    if (!ScreenCaptureService.isCapturing()) {
+                        requestMediaProjectionConsent();
+                    } else {
+                        Toast.makeText(this, "Approved. Streaming active screen over IPv6.", Toast.LENGTH_SHORT).show();
+                    }
                 })
                 .setNegativeButton("Reject", (dialog, which) ->
                         signalingRepo.updateSessionStatus(request.sessionId, "REJECTED"))
@@ -202,6 +209,7 @@ public class DashboardActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         ipv6Detector.stopMonitoring();
+        signalingRepo.removeSessionRequestsListener(incomingRequestListener);
         super.onDestroy();
     }
 }
