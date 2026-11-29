@@ -45,7 +45,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="This Device Identity &amp; IPv6"
+                android:text="This Device Identity &amp; Host Status"
                 android:textColor="@color/purple_accent_bright"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -66,18 +66,28 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:fontFamily="monospace"
-                android:text="Detecting Global IPv6..."
+                android:text="Firebase Signaling: Online"
+                android:textColor="@color/status_nominal"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/txt_background_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:fontFamily="monospace"
+                android:text="Background Service: Checking..."
                 android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/txt_accessibility_status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:text="Accessibility Control: Checking..."
                 android:textColor="@color/status_warning"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
             <Button
                 android:id="@+id/btn_start_host_mode"
@@ -96,10 +106,18 @@
             android:orientation="vertical">
 
             <Button
+                android:id="@+id/btn_nav_qr_pairing"
+                style="@style/RonButtonPrimary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="QR Quick Connect (Show / Scan QR)" />
+
+            <Button
                 android:id="@+id/btn_nav_devices"
                 style="@style/RonButtonSecondary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
                 android:text="Device List &amp; Connect" />
 
             <Button
@@ -108,7 +126,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="Register / Authorize This Device" />
+                android:text="Register / Rename This Device" />
 
             <Button
                 android:id="@+id/btn_nav_files"
@@ -116,7 +134,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="File Manager (SAF)" />
+                android:text="File Manager (Full Storage)" />
 
             <Button
                 android:id="@+id/btn_nav_audio"
@@ -140,7 +158,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="Security &amp; Keystore Settings" />
+                android:text="Security, Auto-Approve &amp; Background" />
 
             <Button
                 android:id="@+id/btn_nav_history"

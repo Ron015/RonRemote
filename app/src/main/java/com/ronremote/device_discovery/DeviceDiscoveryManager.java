@@ -53,16 +53,9 @@ public class DeviceDiscoveryManager {
                         continue;
                     }
                     boolean hasGua = Ipv6AddressDetector.isGlobalUnicastIpv6(d.ipv6Address);
-                    String note;
-                    if (!d.online) {
-                        note = "Offline";
-                    } else if (hasGua) {
-                        note = "Global IPv6 ready";
-                    } else if (d.ipv6Address != null && !d.ipv6Address.isEmpty()) {
-                        note = "Non-global IPv6 (LAN only)";
-                    } else {
-                        note = "No IPv6 address published";
-                    }
+                    String note = d.online
+                            ? "Online · Ready via Firebase Signaling"
+                            : "Offline";
                     result.add(new DiscoveredDevice(d, hasGua, note));
                 }
                 callback.onDevicesChanged(result);

@@ -47,6 +47,12 @@ public class DeviceListActivity extends AppCompatActivity {
         });
         recycler.setAdapter(adapter);
 
+        findViewById(R.id.btn_scan_qr_top).setOnClickListener(v -> {
+            Intent qr = new Intent(this, QrPairingActivity.class);
+            qr.putExtra(QrPairingActivity.EXTRA_START_IN_SCAN_MODE, true);
+            startActivity(qr);
+        });
+
         findViewById(R.id.btn_add_device_top).setOnClickListener(v ->
                 startActivity(new Intent(this, AddDeviceActivity.class)));
 
@@ -107,9 +113,7 @@ public class DeviceListActivity extends AppCompatActivity {
             DeviceDiscoveryManager.DiscoveredDevice d = items.get(position);
             holder.txtName.setText(d.entity.deviceName);
             holder.txtStatus.setText(d.reachabilityNote);
-            holder.txtIpv6.setText(d.entity.ipv6Address != null && !d.entity.ipv6Address.isEmpty()
-                    ? "[" + d.entity.ipv6Address + "]:" + d.entity.ipv6Port
-                    : "No IPv6 published");
+            holder.txtIpv6.setText("Firebase Signaling · " + d.entity.modelName + " (API " + d.entity.androidApiLevel + ")");
             holder.btnConnect.setEnabled(d.entity.online);
             holder.btnConnect.setOnClickListener(v -> listener.onConnect(d));
         }

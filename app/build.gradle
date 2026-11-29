@@ -78,8 +78,11 @@ dependencies {
     implementation 'com.google.firebase:firebase-auth'
     implementation 'com.google.firebase:firebase-database'
 
-    // WebRTC Native Android SDK for IPv6 PeerConnection & Media/DataChannel transport
+    // WebRTC Native Android SDK for PeerConnection & DataChannel transport
     implementation 'io.github.webrtc-sdk:android:125.6422.06'
+
+    // Pure-Java QR Code Generator & Scanner (ZXing Core)
+    implementation 'com.google.zxing:core:3.5.3'
 
     // Testing (Java JUnit & AndroidX Espresso)
     testImplementation 'junit:junit:4.13.2'

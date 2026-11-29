@@ -8,6 +8,7 @@ import com.ronremote.RonRemoteApplication;
 import com.ronremote.accessibility.RonRemoteAccessibilityService;
 import com.ronremote.audio_communication.AudioCommunicationManager;
 import com.ronremote.device_management.DeviceEntity;
+import com.ronremote.device_management.DeviceRepository;
 import com.ronremote.device_management.SessionHistoryEntity;
 import com.ronremote.file_transfer.FileTransferManager;
 import com.ronremote.firebase.FirebaseSignalingRepository;
@@ -21,20 +22,33 @@ import com.ronremote.video_encoder.QualityPreset;
 
 import org.webrtc.PeerConnection;
 
+import java.nio.ByteBuffer;
+import java.util.Collections;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Central coordinator for RonRemote remote-control sessions.
- * Synchronizes Host approval & ServerSocket binding via Firebase BEFORE Controller connects,
- * coordinates automatic Host WebRTC IPv6 response if direct TCP is blocked, and handles
- * SPS/PPS + IDR Keyframe resynchronization so RemoteViewerActivity renders immediately.
+ * Uses Firebase Realtime Database for signaling + WebRTC PeerConnection DataChannel across
+ * ALL IP networks (IPv4 Wi-Fi, 4G/5G, IPv6 — no IPv6 requirement!), with transparent SCTP
+ * message chunking/reassembly for large H.264 keyframes & file transfers, auto-approval
+ * policy, background keep-alive coordination, and SPS/PPS keyframe sync.
  */
 public class SessionManager {
 
     private static final String PREFS_SETTINGS = "ronremote_session_settings";
     private static final byte CONTROL_REQUEST_KEYFRAME = 0x01;
+    private static final byte CHUNK_MAGIC = 0x52; // 'R'
+    private static final int MAX_DC_CHUNK_PAYLOAD = 14 * 1024; // 14 KB safe SCTP payload
+    private static final long MAX_DC_BUFFER_BYTES = 2 * 1024 * 1024L;
     private static volatile SessionManager INSTANCE;
 
     public interface SessionObserver {
@@ -47,18 +61,34 @@ public class SessionManager {
         void onSessionEnded(String reason);
     }
 
+    private static final class ReassemblyBucket {
+        final byte channelType;
+        final byte[][] parts;
+        int receivedCount = 0;
+        int totalLength = 0;
+        final long createdMs = System.currentTimeMillis();
+
+        ReassemblyBucket(byte channelType, int totalChunks) {
+            this.channelType = channelType;
+            this.parts = new byte[totalChunks][];
+        }
+    }
+
     private final Context appContext;
     private final KeystoreManager keystoreManager;
     private final FirebaseSignalingRepository signalingRepo;
     private final Ipv6AddressDetector ipv6Detector;
-    private final Ipv6DirectTransport directTransport;
     private final FileTransferManager fileTransferManager;
     private final AudioCommunicationManager audioManager;
     private final AtomicLong inputSeq = new AtomicLong(1);
-    private final AtomicBoolean controllerDialStarted = new AtomicBoolean(false);
-    private final AtomicBoolean webRtcStartedForSession = new AtomicBoolean(false);
+    private final AtomicInteger chunkMsgIdSeq = new AtomicInteger(1);
+    private final AtomicBoolean controllerWebRtcStarted = new AtomicBoolean(false);
+    private final Set<String> handledRequestIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final ConcurrentHashMap<Integer, ReassemblyBucket> reassemblyMap = new ConcurrentHashMap<>();
+    private final ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor();
 
     private WebRtcIpv6Manager webRtcManager;
+    private ScheduledFuture<?> heartbeatFuture;
     private volatile boolean webRtcDataChannelOpen = false;
     private H264VideoEncoder activeEncoder;
     private SessionObserver observer;
@@ -78,13 +108,28 @@ public class SessionManager {
         this.keystoreManager = app.getKeystoreManager();
         this.signalingRepo = new FirebaseSignalingRepository();
         this.ipv6Detector = new Ipv6AddressDetector(appContext);
-        this.directTransport = new Ipv6DirectTransport(keystoreManager);
         this.fileTransferManager = new FileTransferManager(appContext);
         this.audioManager = new AudioCommunicationManager(appContext);
 
-        this.fileTransferManager.attachTransport(directTransport);
-        this.audioManager.attachTransport(directTransport);
-        wireTransportCallbacks();
+        ChannelSender unifiedSender = new ChannelSender() {
+            @Override
+            public boolean isConnected() {
+                return SessionManager.this.isConnected();
+            }
+
+            @Override
+            public void sendFrame(byte channelType, byte[] payload) {
+                SessionManager.this.sendChannelPayload(channelType, payload);
+            }
+
+            @Override
+            public boolean isBackpressured() {
+                return webRtcManager != null && webRtcManager.getBufferedAmount() > MAX_DC_BUFFER_BYTES;
+            }
+        };
+
+        this.fileTransferManager.attachChannelSender(unifiedSender);
+        this.audioManager.attachChannelSender(unifiedSender);
     }
 
     public static SessionManager getInstance() {
@@ -114,6 +159,11 @@ public class SessionManager {
         return ipv6Detector;
     }
 
+    public boolean markIncomingRequestHandled(String sessionId) {
+        if (sessionId == null) return false;
+        return handledRequestIds.add(sessionId);
+    }
+
     public QualityPreset getPreferredQualityPreset() {
         SharedPreferences prefs = appContext.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE);
         String name = prefs.getString("quality_preset", QualityPreset.BALANCED.name());
@@ -140,26 +190,49 @@ public class SessionManager {
                 .edit().putInt("session_timeout_min", clamped).apply();
     }
 
-    public boolean isRequireConsentPrompt() {
+    public boolean isAutoApproveEnabled() {
         return appContext.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
-                .getBoolean("require_consent_prompt", true);
+                .getBoolean("auto_approve_requests", false);
+    }
+
+    public void setAutoApproveEnabled(boolean enabled) {
+        appContext.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("auto_approve_requests", enabled)
+                .putBoolean("require_consent_prompt", !enabled)
+                .apply();
+    }
+
+    public boolean isRequireConsentPrompt() {
+        return !isAutoApproveEnabled();
     }
 
     public void setRequireConsentPrompt(boolean required) {
+        setAutoApproveEnabled(!required);
+    }
+
+    public boolean isAutoStartBackgroundEnabled() {
+        return appContext.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+                .getBoolean("auto_start_background", true);
+    }
+
+    public void setAutoStartBackgroundEnabled(boolean enabled) {
         appContext.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
-                .edit().putBoolean("require_consent_prompt", required).apply();
+                .edit().putBoolean("auto_start_background", enabled).apply();
     }
 
     /**
-     * Controller-side session initiation.
-     * Publishes a PENDING request and waits until the Host approves and confirms its IPv6 ServerSocket
-     * is actively bound (status == HOST_READY) before opening the TCP socket, preventing CONNECTION_REFUSED.
+     * Controller-side session initiation strictly using Firebase signaling + WebRTC (IPv4 & IPv6).
+     * No global IPv6 required!
      */
     public void initiateControllerSession(DeviceEntity targetDevice) {
         clearSessionStatusListener();
-        directTransport.stop();
-        controllerDialStarted.set(false);
-        webRtcStartedForSession.set(false);
+        stopHeartbeatLoop();
+        if (webRtcManager != null) {
+            webRtcManager.close();
+        }
+        reassemblyMap.clear();
+        controllerWebRtcStarted.set(false);
         webRtcDataChannelOpen = false;
 
         this.peerDevice = targetDevice;
@@ -171,57 +244,39 @@ public class SessionManager {
         final long expiresAt = sessionStartedAt + (getSessionTimeoutMinutes() * 60_000L);
         final String sessionToken = keystoreManager.generateSecureSessionToken();
         final String localId = keystoreManager.getOrCreateLocalDeviceId();
-        final Ipv6AddressDetector.Ipv6Snapshot localSnap = ipv6Detector.detectCurrentSnapshot();
+        final String localName = new DeviceRepository().getSavedLocalDeviceName();
 
         FirebaseSignalingRepository.SessionRequest req = new FirebaseSignalingRepository.SessionRequest();
         req.sessionId = activeSessionId;
         req.controllerDeviceId = localId;
-        req.controllerName = android.os.Build.MODEL;
-        req.controllerIpv6 = localSnap.preferredGlobalIpv6;
+        req.controllerName = localName;
+        req.controllerIpv6 = "";
         req.controllerPort = Ipv6DirectTransport.DEFAULT_LISTEN_PORT;
         req.targetDeviceId = targetDevice.deviceId;
-        req.hostIpv6 = targetDevice.ipv6Address;
-        req.hostPort = targetDevice.ipv6Port > 0 ? targetDevice.ipv6Port : Ipv6DirectTransport.DEFAULT_LISTEN_PORT;
+        req.hostIpv6 = "";
+        req.hostPort = Ipv6DirectTransport.DEFAULT_LISTEN_PORT;
         req.sessionToken = sessionToken;
         req.status = "PENDING";
         req.createdAt = sessionStartedAt;
         req.expiresAt = expiresAt;
 
-        notifyState("Signaling", "Sending authenticated session request via Firebase...");
+        notifyState("Firebase Signaling", "Sending authenticated connection request to " + targetDevice.deviceName + "...");
         signalingRepo.createSessionRequest(req, () -> {
             notifyState("Waiting for Host Approval",
-                    "Tap 'Approve & Share Screen' on " + targetDevice.deviceName
-                            + ". Direct IPv6 connection will start automatically once the Host socket is ready.");
+                    "Waiting for " + targetDevice.deviceName
+                            + " to approve (instant if Auto-Approve is enabled on Host)...");
 
             activeSessionStatusListener = signalingRepo.observeSession(activeSessionId, updated -> {
                 if (updated == null || updated.status == null) return;
                 if ("HOST_READY".equals(updated.status) || "APPROVED".equals(updated.status)) {
-                    if (controllerDialStarted.compareAndSet(false, true)) {
-                        String hostIp = (updated.hostIpv6 != null && !updated.hostIpv6.isEmpty())
-                                ? updated.hostIpv6
-                                : targetDevice.ipv6Address;
-                        int hostPort = updated.hostPort > 0
-                                ? updated.hostPort
-                                : (targetDevice.ipv6Port > 0 ? targetDevice.ipv6Port : Ipv6DirectTransport.DEFAULT_LISTEN_PORT);
-                        targetDevice.ipv6Address = hostIp;
-                        targetDevice.ipv6Port = hostPort;
-
-                        Ipv6AddressDetector.Ipv6Snapshot freshLocal = ipv6Detector.detectCurrentSnapshot();
-                        notifyState("Connecting Direct IPv6",
-                                "Host approved. Connecting to [" + hostIp + "]:" + hostPort + "...");
-                        directTransport.connectDirectToHost(
-                                freshLocal,
-                                hostIp,
-                                hostPort,
-                                localId,
-                                targetDevice.deviceId,
-                                sessionToken,
-                                expiresAt
-                        );
+                    if (controllerWebRtcStarted.compareAndSet(false, true)) {
+                        notifyState("Connecting via Firebase",
+                                "Host approved! Exchanging WebRTC SDP & ICE via Firebase...");
+                        startWebRtcSessionInternal(true);
                     }
                 } else if ("REJECTED".equals(updated.status)) {
                     disconnectActiveSession("Host rejected the remote access request.");
-                } else if ("ENDED".equals(updated.status) && directTransport.isConnected()) {
+                } else if ("ENDED".equals(updated.status) && webRtcDataChannelOpen) {
                     disconnectActiveSession("Host ended the session.");
                 }
             });
@@ -230,12 +285,13 @@ public class SessionManager {
 
     /**
      * Host-side session acceptance.
-     * Binds the IPv6 ServerSocket FIRST, then marks HOST_READY in Firebase with the freshly detected
-     * global IPv6 address so the Controller never connects before the port is open.
+     * Starts the WebRTC answerer listening on Firebase FIRST, then writes HOST_READY
+     * so Controller's SDP Offer is guaranteed to be received immediately.
      */
     public void acceptIncomingHostSession(FirebaseSignalingRepository.SessionRequest request) {
         clearSessionStatusListener();
-        webRtcStartedForSession.set(false);
+        stopHeartbeatLoop();
+        reassemblyMap.clear();
         webRtcDataChannelOpen = false;
 
         this.activeSessionId = request.sessionId;
@@ -246,79 +302,54 @@ public class SessionManager {
         DeviceEntity controller = new DeviceEntity();
         controller.deviceId = request.controllerDeviceId;
         controller.deviceName = request.controllerName;
-        controller.ipv6Address = request.controllerIpv6;
+        controller.ipv6Address = "";
         this.peerDevice = controller;
 
         RonRemoteAccessibilityService.setSessionAuthorized(true);
 
-        final String localDeviceId = keystoreManager.getOrCreateLocalDeviceId();
-        final Ipv6AddressDetector.Ipv6Snapshot freshHostSnap = ipv6Detector.detectCurrentSnapshot();
-        final int listenPort = Ipv6DirectTransport.DEFAULT_LISTEN_PORT;
+        // Start WebRTC answerer listening on Firebase signaling BEFORE announcing HOST_READY
+        startWebRtcSessionInternal(false);
+        signalingRepo.markSessionHostReady(request.sessionId, "", Ipv6DirectTransport.DEFAULT_LISTEN_PORT);
+        notifyState("Host Ready (Firebase)", "Negotiating WebRTC link with " + request.controllerName + "...");
 
-        notifyState("Starting Host Socket", "Binding IPv6 listener on port " + listenPort + "...");
-
-        directTransport.startHostListener(
-                listenPort,
-                localDeviceId,
-                request.controllerDeviceId,
-                request.sessionToken,
-                request.expiresAt,
-                () -> {
-                    signalingRepo.markSessionHostReady(
-                            request.sessionId,
-                            freshHostSnap.preferredGlobalIpv6,
-                            listenPort
-                    );
-                    notifyState("Host Ready",
-                            "Listening on [" + freshHostSnap.preferredGlobalIpv6 + "]:" + listenPort
-                                    + " for " + request.controllerName);
-                }
-        );
-
-        // Observe session so Host automatically answers WebRTC IPv6 ICE if Controller hits a TCP firewall
         activeSessionStatusListener = signalingRepo.observeSession(request.sessionId, updated -> {
             if (updated == null || updated.status == null) return;
-            if ("WEBRTC_REQUESTED".equals(updated.status)
-                    && webRtcStartedForSession.compareAndSet(false, true)) {
-                startWebRtcIpv6Attempt(false);
+            if ("WEBRTC_RETRY".equals(updated.status)) {
+                startWebRtcSessionInternal(false);
             } else if ("ENDED".equals(updated.status) && activeSessionId != null) {
                 disconnectActiveSession("Controller ended the session.");
             }
         });
     }
 
-    public void retryDirectIpv6Connection() {
-        if (!"CONTROLLER".equals(activeRole) || peerDevice == null) {
-            return;
+    public void retryFirebaseWebRtcConnection() {
+        if (activeSessionId == null || peerDevice == null) return;
+        if ("CONTROLLER".equals(activeRole)) {
+            if (!controllerWebRtcStarted.get()) {
+                notifyState("Waiting for Host Approval",
+                        "Waiting for " + peerDevice.deviceName + " to approve...");
+                return;
+            }
+            signalingRepo.clearSessionSignaling(activeSessionId);
+            signalingRepo.updateSessionStatus(activeSessionId, "WEBRTC_RETRY");
+            notifyState("Retrying via Firebase", "Re-negotiating WebRTC peer connection via Firebase...");
+            startWebRtcSessionInternal(true);
         }
-        if (!controllerDialStarted.get()) {
-            notifyState("Waiting for Host Approval",
-                    "Waiting for " + peerDevice.deviceName + " to tap 'Approve & Share Screen'.");
-            return;
-        }
-        Ipv6AddressDetector.Ipv6Snapshot freshLocal = ipv6Detector.detectCurrentSnapshot();
-        notifyState("Retrying Direct IPv6",
-                "Re-attempting direct IPv6 connection to [" + peerDevice.ipv6Address + "]...");
-        directTransport.attemptReconnect(freshLocal, peerDevice.ipv6Address);
     }
 
     public void startWebRtcIpv6Attempt(boolean isInitiator) {
-        if (activeSessionId == null) return;
-        if (isInitiator && !controllerDialStarted.get()) {
-            notifyState("Waiting for Host Approval",
-                    "Please approve the incoming request on the Host device before starting WebRTC IPv6 ICE.");
-            return;
-        }
-        if (!directTransport.isConnected()) {
-            directTransport.stop();
-        }
         if (isInitiator) {
-            signalingRepo.updateSessionStatus(activeSessionId, "WEBRTC_REQUESTED");
+            retryFirebaseWebRtcConnection();
+        } else {
+            startWebRtcSessionInternal(false);
         }
+    }
+
+    private void startWebRtcSessionInternal(boolean isInitiator) {
+        if (activeSessionId == null) return;
         if (webRtcManager == null) {
             webRtcManager = new WebRtcIpv6Manager(appContext, signalingRepo);
         }
-        notifyState("WebRTC IPv6 ICE", "Negotiating direct IPv6 WebRTC ICE candidates (no relay)...");
         webRtcManager.startSession(
                 activeSessionId,
                 keystoreManager.getOrCreateLocalDeviceId(),
@@ -326,22 +357,32 @@ public class SessionManager {
                 new WebRtcIpv6Manager.WebRtcListener() {
                     @Override
                     public void onIceStateChanged(PeerConnection.IceConnectionState state, String diagnostic) {
-                        notifyState("WebRTC " + state.name(), diagnostic);
+                        if (state == PeerConnection.IceConnectionState.FAILED) {
+                            if (observer != null) {
+                                observer.onDiagnosticFailure(new Ipv6DirectTransport.DiagnosticResult(
+                                        Ipv6DirectTransport.DiagnosticCode.ISP_FIREWALL_OR_TIMEOUT,
+                                        diagnostic,
+                                        "Tap Retry Connection below or switch Wi-Fi/Cellular network if your carrier uses strict symmetric NAT."
+                                ));
+                            }
+                        } else if (!webRtcDataChannelOpen) {
+                            notifyState("Connecting (" + state.name() + ")", diagnostic);
+                        }
                     }
 
                     @Override
                     public void onDataChannelMessage(byte[] data) {
-                        if (data == null || data.length < 2) return;
-                        byte channelType = data[0];
-                        byte[] payload = new byte[data.length - 1];
-                        System.arraycopy(data, 1, payload, 0, payload.length);
-                        dispatchIncomingFrame(channelType, payload);
+                        handleIncomingDataChannelPacket(data);
                     }
 
                     @Override
                     public void onDataChannelOpen() {
                         webRtcDataChannelOpen = true;
-                        notifyState("Connected (WebRTC IPv6)", "Direct IPv6 WebRTC DataChannel active.");
+                        startHeartbeatLoop();
+                        notifyState("Connected (Firebase WebRTC)",
+                                "Encrypted P2P session active with "
+                                        + (peerDevice != null ? peerDevice.deviceName : "Peer")
+                                        + ". Screen viewer, File Manager, Audio & Controls are ready.");
                         if ("HOST".equals(activeRole) && activeEncoder != null) {
                             activeEncoder.resendConfigAndKeyFrame();
                         }
@@ -349,40 +390,94 @@ public class SessionManager {
                 });
     }
 
-    private void wireTransportCallbacks() {
-        directTransport.setListener(new Ipv6DirectTransport.TransportListener() {
-            @Override
-            public void onConnected(String remoteIpv6, int remotePort) {
-                notifyState("Connected (Direct IPv6)", "AES-256-GCM tunnel active with [" + remoteIpv6 + "]:" + remotePort);
-                if ("HOST".equals(activeRole) && activeEncoder != null) {
-                    activeEncoder.resendConfigAndKeyFrame();
-                }
+    private void startHeartbeatLoop() {
+        stopHeartbeatLoop();
+        heartbeatFuture = heartbeatScheduler.scheduleAtFixedRate(() -> {
+            if (!webRtcDataChannelOpen) return;
+            long now = System.currentTimeMillis();
+            byte[] ping = new byte[9];
+            ping[0] = 0x01; // PING
+            for (int i = 0; i < 8; i++) {
+                ping[1 + i] = (byte) (now >>> (56 - 8 * i));
             }
+            sendChannelPayload(Ipv6DirectTransport.CHANNEL_HEARTBEAT, ping);
+        }, 2, 3, TimeUnit.SECONDS);
+    }
 
-            @Override
-            public void onFrameReceived(byte channelType, byte[] payload) {
-                dispatchIncomingFrame(channelType, payload);
-            }
+    private void stopHeartbeatLoop() {
+        if (heartbeatFuture != null) {
+            heartbeatFuture.cancel(true);
+            heartbeatFuture = null;
+        }
+    }
 
-            @Override
-            public void onLatencyMeasured(int rttMs) {
-                lastLatencyMs = rttMs;
-                if (activeEncoder != null) {
-                    activeEncoder.onNetworkLatencySample(rttMs);
-                }
-                if (observer != null) observer.onLatencyUpdated(rttMs);
+    private void handleHeartbeat(byte[] payload) {
+        if (payload == null || payload.length < 9) return;
+        byte type = payload[0];
+        long ts = 0;
+        for (int i = 0; i < 8; i++) {
+            ts = (ts << 8) | (payload[1 + i] & 0xFFL);
+        }
+        if (type == 0x01) {
+            byte[] pong = payload.clone();
+            pong[0] = 0x02;
+            sendChannelPayload(Ipv6DirectTransport.CHANNEL_HEARTBEAT, pong);
+        } else if (type == 0x02) {
+            int rtt = (int) Math.max(1, System.currentTimeMillis() - ts);
+            lastLatencyMs = rtt;
+            if (activeEncoder != null) {
+                activeEncoder.onNetworkLatencySample(rtt);
             }
+            if (observer != null) {
+                observer.onLatencyUpdated(rtt);
+            }
+        }
+    }
 
-            @Override
-            public void onDiagnosticFailure(Ipv6DirectTransport.DiagnosticResult diagnostic) {
-                if (observer != null) observer.onDiagnosticFailure(diagnostic);
-            }
+    private void handleIncomingDataChannelPacket(byte[] data) {
+        if (data == null || data.length < 10 || data[0] != CHUNK_MAGIC) {
+            return;
+        }
+        ByteBuffer buf = ByteBuffer.wrap(data);
+        buf.get(); // magic
+        byte channelType = buf.get();
+        int msgId = buf.getInt();
+        int chunkIdx = buf.getShort() & 0xFFFF;
+        int totalChunks = buf.getShort() & 0xFFFF;
+        byte[] chunkBytes = new byte[buf.remaining()];
+        buf.get(chunkBytes);
 
-            @Override
-            public void onDisconnected(String reason) {
-                disconnectActiveSession(reason);
+        if (totalChunks <= 1) {
+            dispatchIncomingFrame(channelType, chunkBytes);
+            return;
+        }
+
+        ReassemblyBucket bucket = reassemblyMap.get(msgId);
+        if (bucket == null) {
+            bucket = new ReassemblyBucket(channelType, totalChunks);
+            reassemblyMap.put(msgId, bucket);
+        }
+        if (chunkIdx < bucket.parts.length && bucket.parts[chunkIdx] == null) {
+            bucket.parts[chunkIdx] = chunkBytes;
+            bucket.receivedCount++;
+            bucket.totalLength += chunkBytes.length;
+        }
+        if (bucket.receivedCount == bucket.parts.length) {
+            reassemblyMap.remove(msgId);
+            byte[] full = new byte[bucket.totalLength];
+            int pos = 0;
+            for (byte[] p : bucket.parts) {
+                System.arraycopy(p, 0, full, pos, p.length);
+                pos += p.length;
             }
-        });
+            dispatchIncomingFrame(bucket.channelType, full);
+        }
+
+        // Prevent stale incomplete buckets from leaking memory
+        if (reassemblyMap.size() > 48) {
+            long cutoff = System.currentTimeMillis() - 10_000L;
+            reassemblyMap.entrySet().removeIf(e -> e.getValue().createdMs < cutoff);
+        }
     }
 
     private void dispatchIncomingFrame(byte channelType, byte[] payload) {
@@ -399,6 +494,9 @@ public class SessionManager {
                 break;
             case Ipv6DirectTransport.CHANNEL_AUDIO:
                 audioManager.onAudioFrameReceived(payload);
+                break;
+            case Ipv6DirectTransport.CHANNEL_HEARTBEAT:
+                handleHeartbeat(payload);
                 break;
             case Ipv6DirectTransport.CHANNEL_CONTROL:
                 if (payload.length > 0 && payload[0] == CONTROL_REQUEST_KEYFRAME && activeEncoder != null) {
@@ -426,15 +524,32 @@ public class SessionManager {
     }
 
     private void sendChannelPayload(byte channelType, byte[] payload) {
-        if (directTransport.isConnected()) {
-            bytesTransferred += payload.length;
-            directTransport.sendEncryptedFrame(channelType, payload);
-        } else if (webRtcDataChannelOpen && webRtcManager != null && payload.length <= 240 * 1024) {
-            byte[] wrapped = new byte[1 + payload.length];
-            wrapped[0] = channelType;
-            System.arraycopy(payload, 0, wrapped, 1, payload.length);
-            bytesTransferred += payload.length;
-            webRtcManager.sendDataChannelBytes(wrapped);
+        if (!webRtcDataChannelOpen || webRtcManager == null || payload == null) {
+            return;
+        }
+        // Drop non-config video frames if WebRTC DataChannel buffer is saturated so audio/files stay smooth
+        if (channelType == Ipv6DirectTransport.CHANNEL_VIDEO
+                && payload.length > 0
+                && (payload[0] & 1) == 0
+                && webRtcManager.getBufferedAmount() > MAX_DC_BUFFER_BYTES) {
+            return;
+        }
+
+        int totalChunks = Math.max(1, (payload.length + MAX_DC_CHUNK_PAYLOAD - 1) / MAX_DC_CHUNK_PAYLOAD);
+        int msgId = chunkMsgIdSeq.getAndIncrement();
+        bytesTransferred += payload.length;
+
+        for (int i = 0; i < totalChunks; i++) {
+            int offset = i * MAX_DC_CHUNK_PAYLOAD;
+            int len = Math.min(MAX_DC_CHUNK_PAYLOAD, payload.length - offset);
+            ByteBuffer packet = ByteBuffer.allocate(10 + len);
+            packet.put(CHUNK_MAGIC);
+            packet.put(channelType);
+            packet.putInt(msgId);
+            packet.putShort((short) i);
+            packet.putShort((short) totalChunks);
+            packet.put(payload, offset, len);
+            webRtcManager.sendDataChannelBytes(packet.array());
         }
     }
 
@@ -475,12 +590,12 @@ public class SessionManager {
 
     public void disconnectActiveSession(String reason) {
         clearSessionStatusListener();
+        stopHeartbeatLoop();
         RonRemoteAccessibilityService.setSessionAuthorized(false);
         audioManager.stop();
-        directTransport.stop();
+        reassemblyMap.clear();
         webRtcDataChannelOpen = false;
-        controllerDialStarted.set(false);
-        webRtcStartedForSession.set(false);
+        controllerWebRtcStarted.set(false);
 
         if (webRtcManager != null) {
             webRtcManager.close();
@@ -501,7 +616,7 @@ public class SessionManager {
         entry.sessionId = activeSessionId;
         entry.peerDeviceId = peerDevice != null ? peerDevice.deviceId : "unknown";
         entry.peerDeviceName = peerDevice != null ? peerDevice.deviceName : "Unknown Device";
-        entry.peerIpv6 = peerDevice != null ? peerDevice.ipv6Address : "";
+        entry.peerIpv6 = "Firebase WebRTC";
         entry.role = activeRole;
         entry.startedAt = sessionStartedAt;
         entry.endedAt = System.currentTimeMillis();
@@ -515,7 +630,7 @@ public class SessionManager {
     }
 
     public boolean isConnected() {
-        return directTransport.isConnected() || webRtcDataChannelOpen;
+        return webRtcDataChannelOpen && webRtcManager != null && webRtcManager.isDataChannelOpen();
     }
 
     public DeviceEntity getPeerDevice() {

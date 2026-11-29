@@ -14,7 +14,7 @@ import com.ronremote.session_management.SessionManager;
 import com.ronremote.video_encoder.H264VideoEncoder;
 
 /**
- * Screen 6: Direct IPv6 Connection Handshake & Explicit NAT/Firewall Diagnostic Screen.
+ * Screen 6: Firebase Signaling & WebRTC Peer Connection Screen (works on IPv4, IPv6, Wi-Fi & Cellular).
  */
 public class ConnectionActivity extends AppCompatActivity implements SessionManager.SessionObserver {
 
@@ -25,9 +25,9 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
 
     private TextView txtState;
     private TextView txtDiagnostic;
-    private Button btnRetry;
-    private Button btnWebRtc;
     private Button btnOpenViewer;
+    private Button btnOpenFiles;
+    private Button btnRetry;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -38,9 +38,9 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
         TextView txtPeerIpv6 = findViewById(R.id.txt_conn_peer_ipv6);
         txtState = findViewById(R.id.txt_conn_state);
         txtDiagnostic = findViewById(R.id.txt_conn_diagnostic);
-        btnRetry = findViewById(R.id.btn_conn_retry);
-        btnWebRtc = findViewById(R.id.btn_conn_webrtc_ice);
         btnOpenViewer = findViewById(R.id.btn_conn_open_viewer);
+        btnOpenFiles = findViewById(R.id.btn_conn_open_files);
+        btnRetry = findViewById(R.id.btn_conn_retry);
 
         DeviceEntity target = new DeviceEntity();
         target.deviceId = getIntent().getStringExtra(EXTRA_DEVICE_ID);
@@ -49,18 +49,18 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
         target.ipv6Port = getIntent().getIntExtra(EXTRA_DEVICE_PORT, Ipv6DirectTransport.DEFAULT_LISTEN_PORT);
 
         txtPeerName.setText(target.deviceName != null ? target.deviceName : "Target Device");
-        txtPeerIpv6.setText("[" + target.ipv6Address + "]:" + target.ipv6Port);
-
-        btnRetry.setOnClickListener(v -> {
-            btnRetry.setEnabled(false);
-            SessionManager.getInstance().retryDirectIpv6Connection();
-        });
-
-        btnWebRtc.setOnClickListener(v ->
-                SessionManager.getInstance().startWebRtcIpv6Attempt(true));
+        txtPeerIpv6.setText("Firebase Signaling · Peer ID: " + target.deviceId);
 
         btnOpenViewer.setOnClickListener(v ->
                 startActivity(new Intent(ConnectionActivity.this, RemoteViewerActivity.class)));
+
+        btnOpenFiles.setOnClickListener(v ->
+                startActivity(new Intent(ConnectionActivity.this, FileManagerActivity.class)));
+
+        btnRetry.setOnClickListener(v -> {
+            btnRetry.setEnabled(false);
+            SessionManager.getInstance().retryFirebaseWebRtcConnection();
+        });
 
         findViewById(R.id.btn_conn_disconnect).setOnClickListener(v -> {
             SessionManager.getInstance().disconnectActiveSession("Cancelled from Connection screen");
@@ -78,8 +78,9 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
             txtDiagnostic.setText(detail);
             boolean ready = stateLabel.startsWith("Connected");
             btnOpenViewer.setEnabled(ready);
+            btnOpenFiles.setEnabled(ready);
             if (stateLabel.startsWith("Connecting") || stateLabel.startsWith("Retrying")) {
-                btnWebRtc.setEnabled(true);
+                btnRetry.setEnabled(true);
             }
             if (ready) {
                 btnRetry.setEnabled(false);
@@ -90,11 +91,11 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
     @Override
     public void onDiagnosticFailure(Ipv6DirectTransport.DiagnosticResult diagnostic) {
         runOnUiThread(() -> {
-            txtState.setText("Direct IPv6 Blocked: " + diagnostic.code.name());
-            txtDiagnostic.setText(diagnostic.summary + "\n\nRemediation: " + diagnostic.remediation);
+            txtState.setText("Connection Issue: " + diagnostic.code.name());
+            txtDiagnostic.setText(diagnostic.summary + "\n\nNext Step: " + diagnostic.remediation);
             btnOpenViewer.setEnabled(false);
+            btnOpenFiles.setEnabled(false);
             btnRetry.setEnabled(true);
-            btnWebRtc.setEnabled(true);
         });
     }
 
@@ -104,8 +105,8 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
             txtState.setText("Disconnected");
             txtDiagnostic.setText(reason);
             btnOpenViewer.setEnabled(false);
+            btnOpenFiles.setEnabled(false);
             btnRetry.setEnabled(false);
-            btnWebRtc.setEnabled(false);
         });
     }
 

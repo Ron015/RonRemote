@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/navy_canvas"
+    android:orientation="vertical"
+    android:padding="@dimen/spacing_md">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="QR Quick Connect"
+        android:textColor="@color/text_primary"
+        android:textSize="20sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="Share your QR on the Host phone and scan it from the Controller phone to connect immediately via Firebase signaling."
+        android:textColor="@color/text_secondary"
+        android:textSize="12sp" />
+
+    <!-- Mode Tabs -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btn_tab_my_qr"
+            style="@style/RonButtonPrimary"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="My QR Code" />
+
+        <Button
+            android:id="@+id/btn_tab_scan_qr"
+            style="@style/RonButtonSecondary"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:text="Scan Peer QR" />
+    </LinearLayout>
+
+    <!-- Panel 1: Generate & Display This Device's QR Code -->
+    <ScrollView
+        android:id="@+id/panel_my_qr"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="14dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_surface_card"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <TextView
+                android:id="@+id/txt_qr_device_name"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="This Device"
+                android:textColor="@color/text_primary"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txt_qr_device_id"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:fontFamily="monospace"
+                android:textColor="@color/purple_accent_bright"
+                android:textSize="11sp" />
+
+            <FrameLayout
+                android:layout_width="260dp"
+                android:layout_height="260dp"
+                android:layout_marginTop="16dp"
+                android:background="#FFFFFF"
+                android:padding="12dp">
+
+                <ImageView
+                    android:id="@+id/img_my_qr_code"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="Device QR Code"
+                    android:scaleType="fitCenter" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/txt_qr_status_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:gravity="center"
+                android:text="Online via Firebase Signaling. Scan from another device signed into your RonRemote account."
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btn_refresh_qr"
+                style="@style/RonButtonSecondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="Refresh QR Code" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- Panel 2: Live Camera2 QR Code Scanner -->
+    <LinearLayout
+        android:id="@+id/panel_scan_qr"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="14dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="#050814">
+
+            <TextureView
+                android:id="@+id/camera_preview_texture"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <!-- Cyberpunk Scanner Frame -->
+            <View
+                android:layout_width="230dp"
+                android:layout_height="230dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_btn_secondary" />
+
+            <TextView
+                android:id="@+id/txt_scanner_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom"
+                android:background="#CC0A0F1F"
+                android:gravity="center"
+                android:padding="10dp"
+                android:text="Point camera at the Host device's RonRemote QR code"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+        </FrameLayout>
+
+        <Button
+            android:id="@+id/btn_scan_from_gallery"
+            style="@style/RonButtonSecondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Decode QR from Gallery Image" />
+    </LinearLayout>
+</LinearLayout>

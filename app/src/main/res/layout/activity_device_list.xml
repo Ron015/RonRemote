@@ -22,11 +22,19 @@
             android:textStyle="bold" />
 
         <Button
+            android:id="@+id/btn_scan_qr_top"
+            style="@style/RonButtonSecondary"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Scan QR" />
+
+        <Button
             android:id="@+id/btn_add_device_top"
             style="@style/RonButtonPrimary"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Add Device" />
+            android:layout_marginStart="6dp"
+            android:text="Rename" />
     </LinearLayout>
 
     <TextView

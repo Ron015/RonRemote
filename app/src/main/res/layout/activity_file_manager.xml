@@ -6,76 +6,223 @@
     android:orientation="vertical"
     android:padding="@dimen/spacing_md">
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="File Manager (SAF)"
-        android:textColor="@color/text_primary"
-        android:textSize="20sp"
-        android:textStyle="bold" />
-
+    <!-- Header -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/btn_pick_saf_folder"
-            style="@style/RonButtonSecondary"
+        <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Approve Folder" />
+            android:text="File Manager"
+            android:textColor="@color/text_primary"
+            android:textSize="20sp"
+            android:textStyle="bold" />
 
         <Button
-            android:id="@+id/btn_upload_file"
+            android:id="@+id/btn_fm_upload_picker"
             style="@style/RonButtonPrimary"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:text="Upload Files" />
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:text="Upload Any"
+            android:textSize="12sp" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/txt_saf_path"
+    <!-- Full Storage Permission Banner -->
+    <LinearLayout
+        android:id="@+id/banner_storage_permission"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
+        android:background="@drawable/bg_surface_card"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Grant All Files Access to browse &amp; manage internal storage."
+            android:textColor="@color/status_warning"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btn_grant_all_files"
+            style="@style/RonButtonPrimary"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginStart="8dp"
+            android:text="Grant"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- Mode Tabs: Remote Device vs Local Device -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btn_tab_remote_files"
+            style="@style/RonButtonPrimary"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1"
+            android:text="Remote Phone"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btn_tab_local_files"
+            style="@style/RonButtonSecondary"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:text="Local Phone"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- Quick Folder Shortcuts & Actions -->
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_fm_up"
+                style="@style/RonButtonSecondary"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:text=".. Up"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btn_fm_home"
+                style="@style/RonButtonSecondary"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:text="Storage"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btn_fm_downloads"
+                style="@style/RonButtonSecondary"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:text="Downloads"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btn_fm_dcim"
+                style="@style/RonButtonSecondary"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:text="DCIM"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btn_fm_mkdir"
+                style="@style/RonButtonSecondary"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:text="+ Folder"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btn_fm_refresh"
+                style="@style/RonButtonSecondary"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:text="Refresh"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <!-- Current Path & Search -->
+    <TextView
+        android:id="@+id/txt_current_path"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:ellipsize="start"
         android:fontFamily="monospace"
-        android:text="No SAF folder granted yet"
-        android:textColor="@color/text_secondary"
+        android:singleLine="true"
+        android:text="/storage/emulated/0"
+        android:textColor="@color/purple_accent_bright"
         android:textSize="12sp" />
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="Active Transfers"
-        android:textColor="@color/purple_accent_bright"
-        android:textSize="13sp"
-        android:textStyle="bold" />
-
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/recycler_transfers"
+    <EditText
+        android:id="@+id/input_fm_search"
         android:layout_width="match_parent"
-        android:layout_height="160dp"
-        android:layout_marginTop="6dp" />
+        android:layout_height="40dp"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_input_field"
+        android:hint="Filter files in this folder..."
+        android:inputType="text"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:textColor="@color/text_primary"
+        android:textColorHint="@color/text_secondary"
+        android:textSize="13sp" />
 
-    <TextView
-        android:layout_width="wrap_content"
+    <!-- Active Transfers Strip (shown when transfers exist) -->
+    <LinearLayout
+        android:id="@+id/container_transfers"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:text="Approved Folder Contents"
-        android:textColor="@color/purple_accent_bright"
-        android:textSize="13sp"
-        android:textStyle="bold" />
+        android:layout_marginTop="8dp"
+        android:orientation="vertical"
+        android:visibility="gone">
 
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Transfers"
+            android:textColor="@color/purple_accent_bright"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/recycler_transfers"
+            android:layout_width="match_parent"
+            android:layout_height="130dp"
+            android:layout_marginTop="4dp" />
+    </LinearLayout>
+
+    <!-- Empty / Status Message -->
+    <TextView
+        android:id="@+id/txt_fm_empty"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:gravity="center"
+        android:text="Folder is empty"
+        android:textColor="@color/text_secondary"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
+    <!-- Main File List -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recycler_files"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:layout_weight="1" />
 </LinearLayout>

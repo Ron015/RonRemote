@@ -19,6 +19,7 @@ public class RonRemoteApplication extends Application {
 
     public static final String CHANNEL_ACTIVE_SESSION = "ronremote_active_session";
     public static final String CHANNEL_CONNECTION_ALERTS = "ronremote_connection_alerts";
+    public static final String CHANNEL_HOST_BACKGROUND = "ronremote_host_background";
 
     private static RonRemoteApplication instance;
     private ExecutorService ioExecutor;
@@ -80,6 +81,14 @@ public class RonRemoteApplication extends Application {
             );
             alertChannel.setDescription("Alerts when an authorized peer requests remote access.");
             manager.createNotificationChannel(alertChannel);
+
+            NotificationChannel bgChannel = new NotificationChannel(
+                    CHANNEL_HOST_BACKGROUND,
+                    "Host Background Service",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            bgChannel.setDescription("Keeps RonRemote listening for Firebase connection requests in the background.");
+            manager.createNotificationChannel(bgChannel);
         }
     }
 }

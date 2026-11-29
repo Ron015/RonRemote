@@ -21,11 +21,30 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-    <!-- Wake lock to prevent CPU sleep during active remote sessions -->
+    <!-- Wake lock, Boot Auto-Start & Battery Optimization Exemption -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Full File Management Permissions (API 23-29 legacy + API 30+ All Files Access) -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
+    <!-- QR Code Scanner Camera Permission -->
+    <uses-permission android:name="android.permission.CAMERA" />
 
     <uses-feature
         android:name="android.hardware.microphone"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera"
         android:required="false" />
 
     <application
@@ -35,6 +54,7 @@
         android:fullBackupContent="false"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.RonRemote"
         android:usesCleartextTraffic="false"
@@ -60,7 +80,8 @@
         <!-- Screen 3: Dashboard -->
         <activity
             android:name=".user_interface.DashboardActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:launchMode="singleTop" />
 
         <!-- Screen 4: Device List -->
         <activity
@@ -72,7 +93,7 @@
             android:name=".user_interface.AddDeviceActivity"
             android:exported="false" />
 
-        <!-- Screen 6: Connection Screen & IPv6 Diagnostics -->
+        <!-- Screen 6: Connection Screen (Firebase Signaling + WebRTC) -->
         <activity
             android:name=".user_interface.ConnectionActivity"
             android:exported="false" />
@@ -84,7 +105,7 @@
             android:exported="false"
             android:screenOrientation="fullUser" />
 
-        <!-- Screen 9: File Manager (Storage Access Framework) -->
+        <!-- Screen 9: Full File Manager -->
         <activity
             android:name=".user_interface.FileManagerActivity"
             android:exported="false" />
@@ -99,7 +120,7 @@
             android:name=".user_interface.QualitySettingsActivity"
             android:exported="false" />
 
-        <!-- Screen 12: Security Settings -->
+        <!-- Screen 12: Security, Auto-Approve & Background Settings -->
         <activity
             android:name=".user_interface.SecuritySettingsActivity"
             android:exported="false" />
@@ -109,12 +130,37 @@
             android:name=".user_interface.SessionHistoryActivity"
             android:exported="false" />
 
+        <!-- Screen 14: QR Code Rapid Peer Discovery & Instant Connect -->
+        <activity
+            android:name=".user_interface.QrPairingActivity"
+            android:exported="false" />
+
+        <!-- Persistent Background Host Signaling Foreground Service -->
+        <service
+            android:name=".session_management.HostKeepAliveService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- MediaProjection & Streaming Foreground Service -->
         <service
             android:name=".screen_capture.ScreenCaptureService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone|dataSync" />
+
+        <!-- Boot Receiver for Auto-Start Host Background Service -->
+        <receiver
+            android:name=".session_management.BootCompletedReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
 
         <!-- Remote Input AccessibilityService (User-Enabled Only, Visible Session Enforcement) -->
         <service

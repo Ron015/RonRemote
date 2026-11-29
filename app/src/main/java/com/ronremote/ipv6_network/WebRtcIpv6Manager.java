@@ -47,7 +47,7 @@ public class WebRtcIpv6Manager {
 
     private String sessionId;
     private String localDeviceId;
-    private int ipv6CandidateCount = 0;
+    private int candidateCount = 0;
 
     public WebRtcIpv6Manager(Context context, FirebaseSignalingRepository signalingRepo) {
         this.appContext = context.getApplicationContext();
@@ -84,11 +84,14 @@ public class WebRtcIpv6Manager {
         this.sessionId = sessionId;
         this.localDeviceId = localDeviceId;
         this.listener = listener;
-        this.ipv6CandidateCount = 0;
+        this.candidateCount = 0;
 
-        // STUN only for reflexive address discovery; NO TURN relay servers permitted.
+        // Multiple reliable STUN servers supporting both IPv4 and IPv6 via Firebase signaling
         List<PeerConnection.IceServer> iceServers = new ArrayList<>();
         iceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
+        iceServers.add(PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer());
+        iceServers.add(PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer());
+        iceServers.add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer());
 
         PeerConnection.RTCConfiguration rtcConfig = new PeerConnection.RTCConfiguration(iceServers);
         rtcConfig.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
@@ -99,20 +102,15 @@ public class WebRtcIpv6Manager {
             @Override
             public void onIceCandidate(IceCandidate candidate) {
                 if (candidate == null || candidate.sdp == null) return;
-                // Strictly reject relay candidates and prioritize IPv6 candidates
-                if (candidate.sdp.contains("typ relay")) {
-                    return;
-                }
-                if (isIpv6IceCandidate(candidate.sdp)) {
-                    ipv6CandidateCount++;
-                    signalingRepo.publishIceCandidate(sessionId,
-                            new FirebaseSignalingRepository.IceCandidatePayload(
-                                    candidate.sdpMid,
-                                    candidate.sdpMLineIndex,
-                                    candidate.sdp,
-                                    localDeviceId
-                            ));
-                }
+                // Accept both IPv4 and IPv6 candidates so connections work on Wi-Fi, 4G/5G, and dual-stack networks
+                candidateCount++;
+                signalingRepo.publishIceCandidate(sessionId,
+                        new FirebaseSignalingRepository.IceCandidatePayload(
+                                candidate.sdpMid,
+                                candidate.sdpMLineIndex,
+                                candidate.sdp,
+                                localDeviceId
+                        ));
             }
 
             @Override
@@ -121,13 +119,13 @@ public class WebRtcIpv6Manager {
                 String diag;
                 if (newState == PeerConnection.IceConnectionState.CONNECTED
                         || newState == PeerConnection.IceConnectionState.COMPLETED) {
-                    diag = "Direct IPv6 WebRTC ICE link established (" + ipv6CandidateCount + " IPv6 candidates).";
+                    diag = "Peer-to-peer WebRTC link active via Firebase signaling (" + candidateCount + " ICE candidates).";
                 } else if (newState == PeerConnection.IceConnectionState.FAILED) {
-                    diag = "Direct IPv6 ICE negotiation failed. ISP/router stateful firewall blocked direct P2P hole punching. Relay fallback is intentionally disabled.";
+                    diag = "WebRTC ICE negotiation failed. Symmetric NAT or strict firewall blocked P2P UDP traversal. Tap Retry to re-attempt.";
                 } else if (newState == PeerConnection.IceConnectionState.DISCONNECTED) {
-                    diag = "IPv6 WebRTC peer disconnected; awaiting network recovery or reconnect.";
+                    diag = "Peer connection temporarily interrupted; waiting for ICE recovery...";
                 } else {
-                    diag = "WebRTC ICE state: " + newState.name();
+                    diag = "Firebase WebRTC ICE state: " + newState.name();
                 }
                 listener.onIceStateChanged(newState, diag);
             }
@@ -150,7 +148,7 @@ public class WebRtcIpv6Manager {
         if (isInitiator && peerConnection != null) {
             DataChannel.Init dcInit = new DataChannel.Init();
             dcInit.ordered = true;
-            controlDataChannel = peerConnection.createDataChannel("ronremote-ipv6-channel", dcInit);
+            controlDataChannel = peerConnection.createDataChannel("ronremote-p2p-channel", dcInit);
             bindDataChannel(controlDataChannel);
             createOffer();
         }
@@ -182,9 +180,7 @@ public class WebRtcIpv6Manager {
 
                     @Override
                     public void onRemoteIceCandidate(FirebaseSignalingRepository.IceCandidatePayload payload) {
-                        if (peerConnection != null && payload.candidate != null
-                                && !payload.candidate.contains("typ relay")
-                                && isIpv6IceCandidate(payload.candidate)) {
+                        if (peerConnection != null && payload.candidate != null) {
                             peerConnection.addIceCandidate(new IceCandidate(
                                     payload.sdpMid, payload.sdpMLineIndex, payload.candidate));
                         }
@@ -214,6 +210,9 @@ public class WebRtcIpv6Manager {
                 }
             }
         });
+        if (dc.state() == DataChannel.State.OPEN && listener != null) {
+            listener.onDataChannelOpen();
+        }
     }
 
     private void createOffer() {
@@ -238,20 +237,25 @@ public class WebRtcIpv6Manager {
         }, constraints);
     }
 
-    public boolean sendDataChannelBytes(byte[] data) {
+    public synchronized boolean sendDataChannelBytes(byte[] data) {
         if (controlDataChannel == null || controlDataChannel.state() != DataChannel.State.OPEN) {
             return false;
         }
         return controlDataChannel.send(new DataChannel.Buffer(ByteBuffer.wrap(data), true));
     }
 
-    /**
-     * Checks whether a WebRTC ICE candidate line carries an IPv6 address (contains ':' in IP field).
-     */
+    public long getBufferedAmount() {
+        if (controlDataChannel == null) return 0L;
+        return controlDataChannel.bufferedAmount();
+    }
+
+    public boolean isDataChannelOpen() {
+        return controlDataChannel != null && controlDataChannel.state() == DataChannel.State.OPEN;
+    }
+
     public static boolean isIpv6IceCandidate(String candidateSdp) {
         if (candidateSdp == null) return false;
         String[] parts = candidateSdp.trim().split("\\s+");
-        // Standard RFC 5245 layout: candidate:<foundation> <component> <protocol> <priority> <ip> <port> typ <type>
         if (parts.length < 6) return false;
         String ipField = parts[4];
         return ipField.contains(":") && !ipField.startsWith("fe80:");

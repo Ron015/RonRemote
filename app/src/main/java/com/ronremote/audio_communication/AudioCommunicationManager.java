@@ -15,6 +15,7 @@ import android.media.audiofx.NoiseSuppressor;
 
 import com.ronremote.ipv6_network.Ipv6DirectTransport;
 import com.ronremote.security.CompatUtils;
+import com.ronremote.session_management.ChannelSender;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -40,15 +41,15 @@ public class AudioCommunicationManager {
     private AudioTrack audioTrack;
     private AcousticEchoCanceler echoCanceler;
     private NoiseSuppressor noiseSuppressor;
-    private Ipv6DirectTransport transport;
+    private ChannelSender channelSender;
     private volatile float playbackVolume = 0.85f;
 
     public AudioCommunicationManager(Context context) {
         this.appContext = context.getApplicationContext();
     }
 
-    public void attachTransport(Ipv6DirectTransport transport) {
-        this.transport = transport;
+    public void attachChannelSender(ChannelSender sender) {
+        this.channelSender = sender;
     }
 
     @SuppressLint("MissingPermission")
@@ -105,10 +106,10 @@ public class AudioCommunicationManager {
             byte[] pcm = new byte[1280]; // 40ms @ 16kHz 16-bit mono
             while (streaming.get()) {
                 int read = audioRecord.read(pcm, 0, pcm.length);
-                if (read > 0 && !micMuted.get() && transport != null && transport.isConnected()) {
+                if (read > 0 && !micMuted.get() && channelSender != null && channelSender.isConnected()) {
                     byte[] copy = new byte[read];
                     System.arraycopy(pcm, 0, copy, 0, read);
-                    transport.sendEncryptedFrame(Ipv6DirectTransport.CHANNEL_AUDIO, copy);
+                    channelSender.sendFrame(Ipv6DirectTransport.CHANNEL_AUDIO, copy);
                 }
             }
         });

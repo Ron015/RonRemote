@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.widget.Button;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -23,15 +22,15 @@ import com.ronremote.authentication.AuthRepository;
 import com.ronremote.device_management.DeviceEntity;
 import com.ronremote.device_management.DeviceRepository;
 import com.ronremote.firebase.FirebaseSignalingRepository;
-import com.ronremote.ipv6_network.Ipv6AddressDetector;
 import com.ronremote.ipv6_network.Ipv6DirectTransport;
 import com.ronremote.screen_capture.ScreenCaptureService;
 import com.ronremote.security.CompatUtils;
+import com.ronremote.session_management.HostKeepAliveService;
 import com.ronremote.session_management.SessionManager;
 
 /**
- * Screen 3: Central RonRemote Dashboard displaying local IPv6 status, Keystore device registration,
- * incoming session approval dialogs, MediaProjection host consent, and navigation to all screens.
+ * Screen 3: Central RonRemote Dashboard displaying saved custom device identity, Firebase signaling
+ * readiness, background service & auto-approve status, QR quick connect, and incoming consent flow.
  */
 public class DashboardActivity extends AppCompatActivity {
 
@@ -41,11 +40,11 @@ public class DashboardActivity extends AppCompatActivity {
     private AuthRepository authRepository;
     private DeviceRepository deviceRepository;
     private FirebaseSignalingRepository signalingRepo;
-    private Ipv6AddressDetector ipv6Detector;
     private ChildEventListener incomingRequestListener;
 
     private TextView txtLocalDevice;
-    private TextView txtLocalIpv6;
+    private TextView txtLocalSignaling;
+    private TextView txtBackgroundStatus;
     private TextView txtAccessibility;
     private FirebaseSignalingRepository.SessionRequest pendingHostRequest;
 
@@ -57,16 +56,15 @@ public class DashboardActivity extends AppCompatActivity {
         authRepository = new AuthRepository();
         deviceRepository = new DeviceRepository();
         signalingRepo = new FirebaseSignalingRepository();
-        ipv6Detector = SessionManager.getInstance().getIpv6Detector();
 
         txtLocalDevice = findViewById(R.id.txt_local_device_name);
-        txtLocalIpv6 = findViewById(R.id.txt_local_ipv6);
+        txtLocalSignaling = findViewById(R.id.txt_local_ipv6);
+        txtBackgroundStatus = findViewById(R.id.txt_background_status);
         txtAccessibility = findViewById(R.id.txt_accessibility_status);
-
-        txtLocalDevice.setText(Build.MANUFACTURER + " " + Build.MODEL + " (API " + Build.VERSION.SDK_INT + ")");
 
         findViewById(R.id.btn_sign_out).setOnClickListener(v -> {
             SessionManager.getInstance().disconnectActiveSession("User signed out");
+            startService(HostKeepAliveService.createStopIntent(this));
             authRepository.signOut();
             Intent intent = new Intent(this, LoginActivity.class);
             intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
@@ -75,6 +73,7 @@ public class DashboardActivity extends AppCompatActivity {
         });
 
         findViewById(R.id.btn_start_host_mode).setOnClickListener(v -> requestMediaProjectionConsent());
+        findViewById(R.id.btn_nav_qr_pairing).setOnClickListener(v -> startActivity(new Intent(this, QrPairingActivity.class)));
         findViewById(R.id.btn_nav_devices).setOnClickListener(v -> startActivity(new Intent(this, DeviceListActivity.class)));
         findViewById(R.id.btn_nav_add_device).setOnClickListener(v -> startActivity(new Intent(this, AddDeviceActivity.class)));
         findViewById(R.id.btn_nav_files).setOnClickListener(v -> startActivity(new Intent(this, FileManagerActivity.class)));
@@ -87,58 +86,56 @@ public class DashboardActivity extends AppCompatActivity {
             ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATIONS);
         }
 
-        startIpv6MonitoringAndPublish();
+        publishDeviceRecordWithSavedName();
+        ensureBackgroundServiceState();
         listenForIncomingConnections();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        refreshStatusCard();
+    }
+
+    private void refreshStatusCard() {
+        String savedName = deviceRepository.getSavedLocalDeviceName();
+        txtLocalDevice.setText(savedName + " (API " + Build.VERSION.SDK_INT + ")");
+
+        boolean autoApprove = SessionManager.getInstance().isAutoApproveEnabled();
+        txtLocalSignaling.setText("Firebase Signaling: Online · Auto-Approve: " + (autoApprove ? "ON" : "OFF"));
+
+        boolean bgActive = HostKeepAliveService.isRunning();
+        boolean batteryExempt = CompatUtils.isIgnoringBatteryOptimizations(this);
+        boolean fullFiles = CompatUtils.hasFullStoragePermission(this);
+        txtBackgroundStatus.setText(
+                "Background Service: " + (bgActive ? "Running" : "Stopped")
+                        + " · Battery: " + (batteryExempt ? "Unrestricted" : "Optimized")
+                        + " · Files: " + (fullFiles ? "Full Access" : "Limited")
+        );
+
         boolean accEnabled = CompatUtils.isAccessibilityServiceEnabled(this);
         txtAccessibility.setText(accEnabled
-                ? "Accessibility Control: Enabled (active only during approved sessions)"
+                ? "Accessibility Control: Enabled (active during sessions)"
                 : "Accessibility Control: Disabled (view-only until enabled in Security Settings)");
         txtAccessibility.setTextColor(getResources().getColor(
                 accEnabled ? R.color.status_nominal : R.color.status_warning));
     }
 
-    private void startIpv6MonitoringAndPublish() {
-        Ipv6AddressDetector.Ipv6Snapshot initial = ipv6Detector.detectCurrentSnapshot();
-        renderIpv6Snapshot(initial);
-        publishDeviceRecord(initial);
-
-        ipv6Detector.startMonitoring(new Ipv6AddressDetector.NetworkChangeListener() {
-            @Override
-            public void onIpv6Changed(Ipv6AddressDetector.Ipv6Snapshot snapshot) {
-                runOnUiThread(() -> renderIpv6Snapshot(snapshot));
-                String localId = RonRemoteApplication.getInstance().getKeystoreManager().getOrCreateLocalDeviceId();
-                signalingRepo.updateDeviceIpv6(localId, snapshot.preferredGlobalIpv6, Ipv6DirectTransport.DEFAULT_LISTEN_PORT);
-            }
-
-            @Override
-            public void onNetworkLost() {
-                runOnUiThread(() -> txtLocalIpv6.setText("IPv6 Offline — awaiting network recovery"));
-            }
-        });
-    }
-
-    private void renderIpv6Snapshot(Ipv6AddressDetector.Ipv6Snapshot snap) {
-        if (snap.hasGlobalIpv6()) {
-            txtLocalIpv6.setText("Global IPv6 (" + snap.transportName + "): " + snap.preferredGlobalIpv6);
-        } else if (!snap.linkLocalIpv6.isEmpty()) {
-            txtLocalIpv6.setText("Link-Local IPv6 only (" + snap.linkLocalIpv6.get(0) + ") — direct WAN unavailable");
-        } else {
-            txtLocalIpv6.setText("No IPv6 interface detected on active network");
+    private void ensureBackgroundServiceState() {
+        if (SessionManager.getInstance().isAutoStartBackgroundEnabled()
+                && authRepository.getCurrentUser() != null) {
+            CompatUtils.startForegroundServiceCompat(this, HostKeepAliveService.createStartIntent(this));
         }
     }
 
-    private void publishDeviceRecord(Ipv6AddressDetector.Ipv6Snapshot snap) {
+    private void publishDeviceRecordWithSavedName() {
         FirebaseUser user = authRepository.getCurrentUser();
         if (user == null) return;
+        String savedName = deviceRepository.getSavedLocalDeviceName();
         DeviceEntity local = deviceRepository.buildLocalDeviceRecord(
-                Build.MANUFACTURER + " " + Build.MODEL,
+                savedName,
                 user.getUid(),
-                snap.preferredGlobalIpv6,
+                "",
                 Ipv6DirectTransport.DEFAULT_LISTEN_PORT
         );
         deviceRepository.registerLocalDevice(local, null);
@@ -150,7 +147,7 @@ public class DashboardActivity extends AppCompatActivity {
                 new FirebaseSignalingRepository.SessionRequestListener() {
                     @Override
                     public void onIncomingRequest(FirebaseSignalingRepository.SessionRequest request) {
-                        runOnUiThread(() -> showConsentDialog(request));
+                        runOnUiThread(() -> handleIncomingRequest(request));
                     }
 
                     @Override
@@ -158,15 +155,30 @@ public class DashboardActivity extends AppCompatActivity {
                 });
     }
 
-    private void showConsentDialog(FirebaseSignalingRepository.SessionRequest request) {
+    private void handleIncomingRequest(FirebaseSignalingRepository.SessionRequest request) {
         if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (SessionManager.getInstance().isAutoApproveEnabled()) {
+            if (SessionManager.getInstance().markIncomingRequestHandled(request.sessionId)) {
+                pendingHostRequest = request;
+                SessionManager.getInstance().acceptIncomingHostSession(request);
+                Toast.makeText(this, "Auto-approved connection from " + request.controllerName, Toast.LENGTH_SHORT).show();
+                if (!ScreenCaptureService.isCapturing()) {
+                    requestMediaProjectionConsent();
+                }
+            }
+            return;
+        }
+
+        if (!SessionManager.getInstance().markIncomingRequestHandled(request.sessionId)) {
             return;
         }
         new AlertDialog.Builder(this)
                 .setTitle("Incoming Remote Access Request")
                 .setMessage("Authorized device '" + request.controllerName
-                        + "' (" + request.controllerIpv6 + ") requests direct IPv6 remote control.\n\n"
-                        + "An active persistent notification with a Disconnect button will remain visible.")
+                        + "' requests remote control & file access via Firebase Signaling.\n\n"
+                        + "An active notification with a Disconnect button will remain visible.")
                 .setCancelable(false)
                 .setPositiveButton("Approve & Share Screen", (dialog, which) -> {
                     pendingHostRequest = request;
@@ -174,7 +186,7 @@ public class DashboardActivity extends AppCompatActivity {
                     if (!ScreenCaptureService.isCapturing()) {
                         requestMediaProjectionConsent();
                     } else {
-                        Toast.makeText(this, "Approved. Streaming active screen over IPv6.", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "Approved. Streaming active screen.", Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNegativeButton("Reject", (dialog, which) ->
@@ -208,7 +220,6 @@ public class DashboardActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        ipv6Detector.stopMonitoring();
         signalingRepo.removeSessionRequestsListener(incomingRequestListener);
         super.onDestroy();
     }
