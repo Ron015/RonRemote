@@ -1,8 +1,0 @@
-{
-  "name": "RonRemote — Android Java Remote Control",
-  "description": "Complete native Android Java remote-control application with IPv6 direct networking, WebRTC, MediaProjection H.264 streaming, AccessibilityService control, SAF file transfer, and Firebase discovery.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}
