@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase;
                 SessionHistoryEntity.class,
                 TransferHistoryEntity.class
         },
-        version = 1,
+        version = 2,
         exportSchema = true
 )
 public abstract class RonRemoteDatabase extends RoomDatabase {

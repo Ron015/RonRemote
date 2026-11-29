@@ -16,8 +16,6 @@ public class DeviceEntity {
     public String modelName;
     public int androidApiLevel;
     public String publicKeyFingerprint;
-    public String ipv6Address;
-    public int ipv6Port;
     public boolean authorized;
     public boolean online;
     public long lastSeen;
@@ -34,8 +32,6 @@ public class DeviceEntity {
             String modelName,
             int androidApiLevel,
             String publicKeyFingerprint,
-            String ipv6Address,
-            int ipv6Port,
             boolean authorized,
             boolean online,
             long lastSeen
@@ -46,8 +42,6 @@ public class DeviceEntity {
         this.modelName = modelName;
         this.androidApiLevel = androidApiLevel;
         this.publicKeyFingerprint = publicKeyFingerprint;
-        this.ipv6Address = ipv6Address;
-        this.ipv6Port = ipv6Port;
         this.authorized = authorized;
         this.online = online;
         this.lastSeen = lastSeen;

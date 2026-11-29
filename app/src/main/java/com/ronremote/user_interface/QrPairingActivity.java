@@ -51,7 +51,6 @@ import com.ronremote.R;
 import com.ronremote.RonRemoteApplication;
 import com.ronremote.device_management.DeviceEntity;
 import com.ronremote.device_management.DeviceRepository;
-import com.ronremote.ipv6_network.Ipv6DirectTransport;
 
 import org.json.JSONObject;
 
@@ -176,7 +175,7 @@ public class QrPairingActivity extends AppCompatActivity {
         txtDeviceId.setText("ID: " + deviceId);
 
         // Ensure this device is freshly published online in Firebase so scanning connects immediately
-        DeviceEntity local = repo.buildLocalDeviceRecord(savedName, user.getUid(), "", Ipv6DirectTransport.DEFAULT_LISTEN_PORT);
+        DeviceEntity local = repo.buildLocalDeviceRecord(savedName, user.getUid());
         repo.registerLocalDevice(local, null);
 
         try {
@@ -381,8 +380,6 @@ public class QrPairingActivity extends AppCompatActivity {
                 Intent conn = new Intent(this, ConnectionActivity.class);
                 conn.putExtra(ConnectionActivity.EXTRA_DEVICE_ID, peerDeviceId);
                 conn.putExtra(ConnectionActivity.EXTRA_DEVICE_NAME, peerName);
-                conn.putExtra(ConnectionActivity.EXTRA_DEVICE_IPV6, "");
-                conn.putExtra(ConnectionActivity.EXTRA_DEVICE_PORT, Ipv6DirectTransport.DEFAULT_LISTEN_PORT);
                 startActivity(conn);
                 finish();
             } catch (Exception e) {

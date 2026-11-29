@@ -11,6 +11,11 @@
       }
     },
 
+    "webrtcConfig": {
+      ".read": "auth != null",
+      ".write": false
+    },
+
     "users": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
@@ -20,15 +25,23 @@
           ".validate": "newData.hasChildren(['username', 'createdAt']) && newData.child('username').isString() && newData.child('createdAt').isNumber()"
         },
 
+        "webrtcConfig": {
+          "iceServers": {
+            "$idx": {
+              ".validate": "newData.hasChildren(['url']) && newData.child('url').isString()"
+            }
+          }
+        },
+
         "devices": {
           "$deviceId": {
-            ".validate": "newData.hasChildren(['deviceId', 'ownerUid', 'deviceName', 'publicKeyFingerprint', 'ipv6Address', 'ipv6Port', 'online', 'lastSeen']) && newData.child('ownerUid').val() === $uid && newData.child('ipv6Port').isNumber() && newData.child('ipv6Port').val() >= 1024 && newData.child('ipv6Port').val() <= 65535"
+            ".validate": "newData.hasChildren(['deviceId', 'ownerUid', 'deviceName', 'publicKeyFingerprint', 'online', 'lastSeen']) && newData.child('ownerUid').val() === $uid"
           }
         },
 
         "sessions": {
           "$sessionId": {
-            ".validate": "newData.hasChildren(['sessionId', 'controllerDeviceId', 'targetDeviceId', 'status', 'createdAt', 'expiresAt']) && newData.child('expiresAt').val() > newData.child('createdAt').val() && (newData.child('expiresAt').val() - newData.child('createdAt').val()) <= 14400000"
+            ".validate": "newData.hasChildren(['sessionId', 'controllerDeviceId', 'targetDeviceId', 'sessionToken', 'status', 'createdAt', 'expiresAt']) && newData.child('expiresAt').val() > newData.child('createdAt').val() && (newData.child('expiresAt').val() - newData.child('createdAt').val()) <= 14400000"
           }
         },
 
@@ -43,7 +56,7 @@
             },
             "iceCandidates": {
               "$candidateKey": {
-                ".validate": "newData.hasChildren(['sdpMid', 'sdpMLineIndex', 'candidate', 'senderDeviceId']) && !newData.child('candidate').val().contains('typ relay')"
+                ".validate": "newData.hasChildren(['sdpMid', 'sdpMLineIndex', 'candidate', 'senderDeviceId'])"
               }
             }
           }

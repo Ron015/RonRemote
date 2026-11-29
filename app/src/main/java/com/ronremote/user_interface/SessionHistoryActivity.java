@@ -90,7 +90,8 @@ public class SessionHistoryActivity extends AppCompatActivity {
                     s.avgLatencyMs,
                     s.avgFps,
                     s.bytesTransferred / (1024f * 1024f)));
-            h.txtReason.setText("IPv6: " + s.peerIpv6 + " · Ended: " + s.terminationReason);
+            h.txtReason.setText("Transport: " + (s.transportMode != null ? s.transportMode : "Firebase WebRTC")
+                    + " · Ended: " + s.terminationReason);
         }
 
         @Override public int getItemCount() { return items.size(); }

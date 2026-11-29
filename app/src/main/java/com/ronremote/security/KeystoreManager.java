@@ -175,7 +175,7 @@ public class KeystoreManager {
     public SecretKey deriveSessionAesKey(String sessionToken, byte[] clientNonce, byte[] hostNonce) throws Exception {
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(sessionToken.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-        mac.update("RonRemote-IPv6-SessionKey-v1".getBytes(StandardCharsets.UTF_8));
+        mac.update("RonRemote-WebRTC-SessionKey-v2".getBytes(StandardCharsets.UTF_8));
         mac.update(clientNonce);
         mac.update(hostNonce);
         byte[] keyBytes = mac.doFinal();

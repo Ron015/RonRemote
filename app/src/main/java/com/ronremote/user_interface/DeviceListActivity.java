@@ -21,7 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Screen 4: Live Firebase-discovered authorized Android peer list with IPv6 reachability badges.
+ * Screen 4: Live Firebase-discovered authorized Android peer list for WebRTC connections.
  */
 public class DeviceListActivity extends AppCompatActivity {
 
@@ -41,8 +41,6 @@ public class DeviceListActivity extends AppCompatActivity {
             Intent intent = new Intent(DeviceListActivity.this, ConnectionActivity.class);
             intent.putExtra(ConnectionActivity.EXTRA_DEVICE_ID, device.entity.deviceId);
             intent.putExtra(ConnectionActivity.EXTRA_DEVICE_NAME, device.entity.deviceName);
-            intent.putExtra(ConnectionActivity.EXTRA_DEVICE_IPV6, device.entity.ipv6Address);
-            intent.putExtra(ConnectionActivity.EXTRA_DEVICE_PORT, device.entity.ipv6Port);
             startActivity(intent);
         });
         recycler.setAdapter(adapter);
@@ -113,7 +111,7 @@ public class DeviceListActivity extends AppCompatActivity {
             DeviceDiscoveryManager.DiscoveredDevice d = items.get(position);
             holder.txtName.setText(d.entity.deviceName);
             holder.txtStatus.setText(d.reachabilityNote);
-            holder.txtIpv6.setText("Firebase Signaling · " + d.entity.modelName + " (API " + d.entity.androidApiLevel + ")");
+            holder.txtMeta.setText("Firebase WebRTC · " + d.entity.modelName + " (API " + d.entity.androidApiLevel + ")");
             holder.btnConnect.setEnabled(d.entity.online);
             holder.btnConnect.setOnClickListener(v -> listener.onConnect(d));
         }
@@ -124,14 +122,14 @@ public class DeviceListActivity extends AppCompatActivity {
         }
 
         static class VH extends RecyclerView.ViewHolder {
-            TextView txtName, txtStatus, txtIpv6;
+            TextView txtName, txtStatus, txtMeta;
             Button btnConnect;
 
             VH(View itemView) {
                 super(itemView);
                 txtName = itemView.findViewById(R.id.txt_item_device_name);
                 txtStatus = itemView.findViewById(R.id.txt_item_device_status);
-                txtIpv6 = itemView.findViewById(R.id.txt_item_device_ipv6);
+                txtMeta = itemView.findViewById(R.id.txt_item_device_meta);
                 btnConnect = itemView.findViewById(R.id.btn_item_connect);
             }
         }

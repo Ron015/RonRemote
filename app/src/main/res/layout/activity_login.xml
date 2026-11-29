@@ -33,7 +33,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:layout_marginBottom="@dimen/spacing_lg"
-                android:text="Encrypted IPv6 Android-to-Android Remote Access"
+                android:text="Encrypted Firebase WebRTC Android Remote Access"
                 android:textColor="@color/text_secondary"
                 android:textSize="14sp" />
 

@@ -1,4 +1,4 @@
-package com.ronremote.ipv6_network;
+package com.ronremote.webrtc_signaling;
 
 import android.content.Context;
 
@@ -23,12 +23,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * WebRTC PeerConnection manager configured exclusively for direct IPv6 ICE candidates.
- * - Uses Firebase Realtime Database strictly for SDP and IPv6 ICE exchange.
- * - Enforces ZERO silent TURN relays (no TURN servers configured, relay candidates dropped).
- * - Provides clear ICE failure diagnostics when stateful firewalls block UDP/TCP hole punching.
+ * Pure Firebase-signaled WebRTC PeerConnection & DataChannel manager.
+ * - Fetches ICE/STUN/TURN credentials from Firebase Realtime Database (merged with public STUN defaults).
+ * - Exchanges SDP Offers, SDP Answers, and ICE candidates strictly via Firebase Realtime Database.
+ * - Zero IPv6 dependency: works seamlessly across Wi-Fi, 4G/5G cellular, NAT, IPv4, and dual-stack networks.
  */
-public class WebRtcIpv6Manager {
+public class WebRtcPeerManager {
 
     public interface WebRtcListener {
         void onIceStateChanged(PeerConnection.IceConnectionState state, String diagnostic);
@@ -41,7 +41,7 @@ public class WebRtcIpv6Manager {
     private final EglBase eglBase;
     private PeerConnectionFactory factory;
     private PeerConnection peerConnection;
-    private DataChannel controlDataChannel;
+    private DataChannel dataChannel;
     private ValueEventListener signalingListener;
     private WebRtcListener listener;
 
@@ -49,7 +49,7 @@ public class WebRtcIpv6Manager {
     private String localDeviceId;
     private int candidateCount = 0;
 
-    public WebRtcIpv6Manager(Context context, FirebaseSignalingRepository signalingRepo) {
+    public WebRtcPeerManager(Context context, FirebaseSignalingRepository signalingRepo) {
         this.appContext = context.getApplicationContext();
         this.signalingRepo = signalingRepo;
         this.eglBase = EglBase.create();
@@ -78,6 +78,7 @@ public class WebRtcIpv6Manager {
             String sessionId,
             String localDeviceId,
             boolean isInitiator,
+            List<FirebaseSignalingRepository.IceServerCredential> firebaseIceCredentials,
             WebRtcListener listener
     ) {
         closePeerOnly();
@@ -86,12 +87,7 @@ public class WebRtcIpv6Manager {
         this.listener = listener;
         this.candidateCount = 0;
 
-        // Multiple reliable STUN servers supporting both IPv4 and IPv6 via Firebase signaling
-        List<PeerConnection.IceServer> iceServers = new ArrayList<>();
-        iceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
-        iceServers.add(PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer());
-        iceServers.add(PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer());
-        iceServers.add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer());
+        List<PeerConnection.IceServer> iceServers = buildIceServers(firebaseIceCredentials);
 
         PeerConnection.RTCConfiguration rtcConfig = new PeerConnection.RTCConfiguration(iceServers);
         rtcConfig.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
@@ -102,7 +98,6 @@ public class WebRtcIpv6Manager {
             @Override
             public void onIceCandidate(IceCandidate candidate) {
                 if (candidate == null || candidate.sdp == null) return;
-                // Accept both IPv4 and IPv6 candidates so connections work on Wi-Fi, 4G/5G, and dual-stack networks
                 candidateCount++;
                 signalingRepo.publishIceCandidate(sessionId,
                         new FirebaseSignalingRepository.IceCandidatePayload(
@@ -119,11 +114,11 @@ public class WebRtcIpv6Manager {
                 String diag;
                 if (newState == PeerConnection.IceConnectionState.CONNECTED
                         || newState == PeerConnection.IceConnectionState.COMPLETED) {
-                    diag = "Peer-to-peer WebRTC link active via Firebase signaling (" + candidateCount + " ICE candidates).";
+                    diag = "WebRTC link established via Firebase signaling (" + candidateCount + " ICE candidates).";
                 } else if (newState == PeerConnection.IceConnectionState.FAILED) {
-                    diag = "WebRTC ICE negotiation failed. Symmetric NAT or strict firewall blocked P2P UDP traversal. Tap Retry to re-attempt.";
+                    diag = "WebRTC ICE negotiation failed. Add TURN credentials in Firebase webrtcConfig/iceServers or tap Retry.";
                 } else if (newState == PeerConnection.IceConnectionState.DISCONNECTED) {
-                    diag = "Peer connection temporarily interrupted; waiting for ICE recovery...";
+                    diag = "WebRTC peer disconnected; awaiting ICE recovery...";
                 } else {
                     diag = "Firebase WebRTC ICE state: " + newState.name();
                 }
@@ -148,8 +143,8 @@ public class WebRtcIpv6Manager {
         if (isInitiator && peerConnection != null) {
             DataChannel.Init dcInit = new DataChannel.Init();
             dcInit.ordered = true;
-            controlDataChannel = peerConnection.createDataChannel("ronremote-p2p-channel", dcInit);
-            bindDataChannel(controlDataChannel);
+            dataChannel = peerConnection.createDataChannel("ronremote-firebase-rtc", dcInit);
+            bindDataChannel(dataChannel);
             createOffer();
         }
 
@@ -188,8 +183,33 @@ public class WebRtcIpv6Manager {
                 });
     }
 
+    private List<PeerConnection.IceServer> buildIceServers(
+            List<FirebaseSignalingRepository.IceServerCredential> firebaseCreds
+    ) {
+        List<PeerConnection.IceServer> servers = new ArrayList<>();
+        if (firebaseCreds != null) {
+            for (FirebaseSignalingRepository.IceServerCredential cred : firebaseCreds) {
+                if (cred == null || cred.url == null || cred.url.trim().isEmpty()) continue;
+                PeerConnection.IceServer.Builder builder = PeerConnection.IceServer.builder(cred.url.trim());
+                if (cred.username != null && !cred.username.isEmpty()) {
+                    builder.setUsername(cred.username);
+                }
+                if (cred.credential != null && !cred.credential.isEmpty()) {
+                    builder.setPassword(cred.credential);
+                }
+                servers.add(builder.createIceServer());
+            }
+        }
+        // Always include reliable public STUN servers as baseline defaults
+        servers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
+        servers.add(PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer());
+        servers.add(PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer());
+        servers.add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer());
+        return servers;
+    }
+
     private void bindDataChannel(DataChannel dc) {
-        this.controlDataChannel = dc;
+        this.dataChannel = dc;
         dc.registerObserver(new DataChannel.Observer() {
             @Override
             public void onBufferedAmountChange(long previousAmount) {}
@@ -238,27 +258,19 @@ public class WebRtcIpv6Manager {
     }
 
     public synchronized boolean sendDataChannelBytes(byte[] data) {
-        if (controlDataChannel == null || controlDataChannel.state() != DataChannel.State.OPEN) {
+        if (dataChannel == null || dataChannel.state() != DataChannel.State.OPEN) {
             return false;
         }
-        return controlDataChannel.send(new DataChannel.Buffer(ByteBuffer.wrap(data), true));
+        return dataChannel.send(new DataChannel.Buffer(ByteBuffer.wrap(data), true));
     }
 
     public long getBufferedAmount() {
-        if (controlDataChannel == null) return 0L;
-        return controlDataChannel.bufferedAmount();
+        if (dataChannel == null) return 0L;
+        return dataChannel.bufferedAmount();
     }
 
     public boolean isDataChannelOpen() {
-        return controlDataChannel != null && controlDataChannel.state() == DataChannel.State.OPEN;
-    }
-
-    public static boolean isIpv6IceCandidate(String candidateSdp) {
-        if (candidateSdp == null) return false;
-        String[] parts = candidateSdp.trim().split("\\s+");
-        if (parts.length < 6) return false;
-        String ipField = parts[4];
-        return ipField.contains(":") && !ipField.startsWith("fe80:");
+        return dataChannel != null && dataChannel.state() == DataChannel.State.OPEN;
     }
 
     private void closePeerOnly() {
@@ -266,9 +278,9 @@ public class WebRtcIpv6Manager {
             signalingRepo.removeWebRtcSignalingListener(sessionId, signalingListener);
             signalingListener = null;
         }
-        if (controlDataChannel != null) {
-            controlDataChannel.close();
-            controlDataChannel = null;
+        if (dataChannel != null) {
+            dataChannel.close();
+            dataChannel = null;
         }
         if (peerConnection != null) {
             peerConnection.close();

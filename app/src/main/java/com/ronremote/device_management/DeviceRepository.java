@@ -58,7 +58,7 @@ public class DeviceRepository {
                 .apply();
     }
 
-    public DeviceEntity buildLocalDeviceRecord(String customName, String uid, String ipv6Address, int port) {
+    public DeviceEntity buildLocalDeviceRecord(String customName, String uid) {
         String deviceId = keystoreManager.getOrCreateLocalDeviceId();
         String name;
         if (customName != null && !customName.trim().isEmpty()) {
@@ -74,8 +74,6 @@ public class DeviceRepository {
                 Build.MODEL,
                 Build.VERSION.SDK_INT,
                 keystoreManager.getPublicKeyFingerprint(),
-                ipv6Address == null ? "" : ipv6Address,
-                port,
                 true,
                 true,
                 System.currentTimeMillis()

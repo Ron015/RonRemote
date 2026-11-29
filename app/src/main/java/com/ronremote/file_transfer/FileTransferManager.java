@@ -10,9 +10,9 @@ import androidx.documentfile.provider.DocumentFile;
 import com.ronremote.RonRemoteApplication;
 import com.ronremote.device_management.TransferHistoryDao;
 import com.ronremote.device_management.TransferHistoryEntity;
-import com.ronremote.ipv6_network.Ipv6DirectTransport;
 import com.ronremote.security.CompatUtils;
 import com.ronremote.session_management.ChannelSender;
+import com.ronremote.webrtc_signaling.ChannelProtocol;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -722,7 +722,7 @@ public class FileTransferManager {
         buf.put(idBytes);
         buf.putLong(offset);
         buf.put(data, 0, length);
-        channelSender.sendFrame(Ipv6DirectTransport.CHANNEL_FILE, buf.array());
+        channelSender.sendFrame(ChannelProtocol.CHANNEL_FILE, buf.array());
     }
 
     private void sendControlCommand(String transferId, String action) {
@@ -741,7 +741,7 @@ public class FileTransferManager {
         byte[] out = new byte[1 + jsonBytes.length];
         out[0] = cmd;
         System.arraycopy(jsonBytes, 0, out, 1, jsonBytes.length);
-        channelSender.sendFrame(Ipv6DirectTransport.CHANNEL_FILE, out);
+        channelSender.sendFrame(ChannelProtocol.CHANNEL_FILE, out);
     }
 
     private boolean isChannelReady() {

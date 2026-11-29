@@ -11,10 +11,10 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.ronremote.R;
-import com.ronremote.ipv6_network.Ipv6DirectTransport;
 import com.ronremote.session_management.SessionManager;
 import com.ronremote.video_decoder.H264VideoDecoder;
 import com.ronremote.video_encoder.H264VideoEncoder;
+import com.ronremote.webrtc_signaling.ChannelProtocol;
 
 import java.nio.ByteBuffer;
 
@@ -175,5 +175,5 @@ public class RemoteViewerActivity extends AppCompatActivity
 
     @Override public void onStateChanged(String stateLabel, String detail) {}
     @Override public void onTelemetryUpdated(H264VideoEncoder.TelemetrySnapshot telemetry) {}
-    @Override public void onDiagnosticFailure(Ipv6DirectTransport.DiagnosticResult diagnostic) {}
+    @Override public void onDiagnosticFailure(ChannelProtocol.DiagnosticResult diagnostic) {}
 }

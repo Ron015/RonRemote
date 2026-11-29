@@ -27,18 +27,18 @@
             android:id="@+id/txt_item_device_status"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Global IPv6 ready"
+            android:text="Online · Ready"
             android:textColor="@color/status_nominal"
             android:textSize="12sp" />
     </LinearLayout>
 
     <TextView
-        android:id="@+id/txt_item_device_ipv6"
+        android:id="@+id/txt_item_device_meta"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
         android:fontFamily="monospace"
-        android:text="2001:db8::1"
+        android:text="Firebase WebRTC"
         android:textColor="@color/text_secondary"
         android:textSize="12sp" />
 
@@ -48,5 +48,5 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
-        android:text="Connect Direct IPv6" />
+        android:text="Connect via Firebase" />
 </LinearLayout>

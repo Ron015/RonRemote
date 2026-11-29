@@ -19,7 +19,6 @@ import com.ronremote.RonRemoteApplication;
 import com.ronremote.device_management.DeviceEntity;
 import com.ronremote.device_management.DeviceRepository;
 import com.ronremote.firebase.FirebaseSignalingRepository;
-import com.ronremote.ipv6_network.Ipv6DirectTransport;
 import com.ronremote.security.CompatUtils;
 import com.ronremote.user_interface.DashboardActivity;
 
@@ -86,9 +85,7 @@ public class HostKeepAliveService extends Service {
         DeviceRepository deviceRepo = new DeviceRepository();
         DeviceEntity local = deviceRepo.buildLocalDeviceRecord(
                 deviceRepo.getSavedLocalDeviceName(),
-                uid,
-                "",
-                Ipv6DirectTransport.DEFAULT_LISTEN_PORT
+                uid
         );
         deviceRepo.registerLocalDevice(local, null);
 

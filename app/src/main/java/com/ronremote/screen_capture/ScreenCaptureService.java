@@ -116,7 +116,7 @@ public class ScreenCaptureService extends Service {
 
         return new NotificationCompat.Builder(this, RonRemoteApplication.CHANNEL_ACTIVE_SESSION)
                 .setContentTitle("RonRemote Session Active")
-                .setContentText("Encrypted IPv6 screen sharing with " + peerName)
+                .setContentText("Encrypted WebRTC screen sharing with " + peerName)
                 .setSmallIcon(android.R.drawable.presence_video_online)
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)

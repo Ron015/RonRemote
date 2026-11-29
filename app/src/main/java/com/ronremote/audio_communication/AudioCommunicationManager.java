@@ -13,9 +13,9 @@ import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.NoiseSuppressor;
 
-import com.ronremote.ipv6_network.Ipv6DirectTransport;
 import com.ronremote.security.CompatUtils;
 import com.ronremote.session_management.ChannelSender;
+import com.ronremote.webrtc_signaling.ChannelProtocol;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -109,7 +109,7 @@ public class AudioCommunicationManager {
                 if (read > 0 && !micMuted.get() && channelSender != null && channelSender.isConnected()) {
                     byte[] copy = new byte[read];
                     System.arraycopy(pcm, 0, copy, 0, read);
-                    channelSender.sendFrame(Ipv6DirectTransport.CHANNEL_AUDIO, copy);
+                    channelSender.sendFrame(ChannelProtocol.CHANNEL_AUDIO, copy);
                 }
             }
         });

@@ -172,7 +172,7 @@ public class H264VideoEncoder {
     }
 
     /**
-     * Adaptive Bitrate (ABR) controller responding to live IPv6 RTT measurements.
+     * Adaptive Bitrate (ABR) controller responding to live WebRTC RTT measurements.
      */
     public void onNetworkLatencySample(int rttMs) {
         this.lastLatencyMs = rttMs;

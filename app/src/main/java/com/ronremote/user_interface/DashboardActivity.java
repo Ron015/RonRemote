@@ -22,7 +22,6 @@ import com.ronremote.authentication.AuthRepository;
 import com.ronremote.device_management.DeviceEntity;
 import com.ronremote.device_management.DeviceRepository;
 import com.ronremote.firebase.FirebaseSignalingRepository;
-import com.ronremote.ipv6_network.Ipv6DirectTransport;
 import com.ronremote.screen_capture.ScreenCaptureService;
 import com.ronremote.security.CompatUtils;
 import com.ronremote.session_management.HostKeepAliveService;
@@ -58,7 +57,7 @@ public class DashboardActivity extends AppCompatActivity {
         signalingRepo = new FirebaseSignalingRepository();
 
         txtLocalDevice = findViewById(R.id.txt_local_device_name);
-        txtLocalSignaling = findViewById(R.id.txt_local_ipv6);
+        txtLocalSignaling = findViewById(R.id.txt_local_signaling);
         txtBackgroundStatus = findViewById(R.id.txt_background_status);
         txtAccessibility = findViewById(R.id.txt_accessibility_status);
 
@@ -134,9 +133,7 @@ public class DashboardActivity extends AppCompatActivity {
         String savedName = deviceRepository.getSavedLocalDeviceName();
         DeviceEntity local = deviceRepository.buildLocalDeviceRecord(
                 savedName,
-                user.getUid(),
-                "",
-                Ipv6DirectTransport.DEFAULT_LISTEN_PORT
+                user.getUid()
         );
         deviceRepository.registerLocalDevice(local, null);
     }

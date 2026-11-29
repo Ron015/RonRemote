@@ -19,25 +19,41 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Firebase Realtime Database repository strictly for:
- * - Authenticated device registration & ownership verification
- * - Device availability & live global IPv6 address exchange
- * - Explicit user-consented connection requests & session metadata
- * - WebRTC SDP & IPv6 ICE candidate exchange (never relays media or control traffic)
+ * Firebase Realtime Database repository handling:
+ * - Authenticated device registration & ownership presence
+ * - Session tokens, Keystore identity fingerprints, and mutual HMAC auth credentials exchange
+ * - WebRTC ICE server credentials (STUN/TURN config from Firebase webrtcConfig/iceServers)
+ * - WebRTC SDP Offer/Answer and ICE candidate signaling
  */
 public class FirebaseSignalingRepository {
+
+    public static class IceServerCredential {
+        public String url;
+        public String username;
+        public String credential;
+
+        public IceServerCredential() {}
+
+        public IceServerCredential(String url, String username, String credential) {
+            this.url = url;
+            this.username = username;
+            this.credential = credential;
+        }
+    }
 
     public static class SessionRequest {
         public String sessionId;
         public String controllerDeviceId;
         public String controllerName;
-        public String controllerIpv6;
-        public int controllerPort;
+        public String controllerFingerprint;
+        public String controllerNonce;
+        public String controllerAuthMac;
         public String targetDeviceId;
-        public String hostIpv6;
-        public int hostPort;
+        public String hostFingerprint;
+        public String hostNonce;
+        public String hostAuthMac;
         public String sessionToken;
-        public String status; // PENDING, HOST_READY, APPROVED, WEBRTC_REQUESTED, REJECTED, EXPIRED, ENDED
+        public String status; // PENDING, HOST_READY, APPROVED, WEBRTC_RETRY, REJECTED, EXPIRED, ENDED
         public long createdAt;
         public long expiresAt;
 
@@ -74,6 +90,10 @@ public class FirebaseSignalingRepository {
         void onSessionUpdated(SessionRequest request);
     }
 
+    public interface IceCredentialsCallback {
+        void onLoaded(List<IceServerCredential> credentials);
+    }
+
     public interface WebRtcSignalingListener {
         void onRemoteSdpOffer(String sdp);
         void onRemoteSdpAnswer(String sdp);
@@ -104,8 +124,6 @@ public class FirebaseSignalingRepository {
         payload.put("modelName", device.modelName);
         payload.put("androidApiLevel", device.androidApiLevel);
         payload.put("publicKeyFingerprint", device.publicKeyFingerprint);
-        payload.put("ipv6Address", device.ipv6Address == null ? "" : device.ipv6Address);
-        payload.put("ipv6Port", device.ipv6Port);
         payload.put("authorized", true);
         payload.put("online", true);
         payload.put("lastSeen", System.currentTimeMillis());
@@ -117,20 +135,6 @@ public class FirebaseSignalingRepository {
                 onComplete.run();
             }
         });
-    }
-
-    public void updateDeviceIpv6(String deviceId, String ipv6Address, int port) {
-        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
-        if (user == null) {
-            return;
-        }
-        DatabaseReference devRef = rootRef.child("users").child(user.getUid()).child("devices").child(deviceId);
-        Map<String, Object> updates = new HashMap<>();
-        updates.put("ipv6Address", ipv6Address == null ? "" : ipv6Address);
-        updates.put("ipv6Port", port);
-        updates.put("online", true);
-        updates.put("lastSeen", System.currentTimeMillis());
-        devRef.updateChildren(updates);
     }
 
     public ValueEventListener observeDevices(DevicesListener listener) {
@@ -165,6 +169,58 @@ public class FirebaseSignalingRepository {
         }
     }
 
+    /**
+     * Fetches optional user-configured or app-wide WebRTC STUN/TURN ICE server credentials from Firebase.
+     */
+    public void fetchIceServerCredentials(IceCredentialsCallback callback) {
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+        if (user == null) {
+            callback.onLoaded(new ArrayList<>());
+            return;
+        }
+        rootRef.child("users").child(user.getUid()).child("webrtcConfig").child("iceServers")
+                .addListenerForSingleValueEvent(new ValueEventListener() {
+                    @Override
+                    public void onDataChange(@NonNull DataSnapshot snapshot) {
+                        List<IceServerCredential> list = parseIceCredentials(snapshot);
+                        if (!list.isEmpty()) {
+                            callback.onLoaded(list);
+                        } else {
+                            // Fallback to global authenticated webrtcConfig/iceServers if configured
+                            rootRef.child("webrtcConfig").child("iceServers")
+                                    .addListenerForSingleValueEvent(new ValueEventListener() {
+                                        @Override
+                                        public void onDataChange(@NonNull DataSnapshot globalSnap) {
+                                            callback.onLoaded(parseIceCredentials(globalSnap));
+                                        }
+
+                                        @Override
+                                        public void onCancelled(@NonNull DatabaseError error) {
+                                            callback.onLoaded(new ArrayList<>());
+                                        }
+                                    });
+                        }
+                    }
+
+                    @Override
+                    public void onCancelled(@NonNull DatabaseError error) {
+                        callback.onLoaded(new ArrayList<>());
+                    }
+                });
+    }
+
+    private List<IceServerCredential> parseIceCredentials(DataSnapshot snapshot) {
+        List<IceServerCredential> list = new ArrayList<>();
+        if (snapshot == null || !snapshot.exists()) return list;
+        for (DataSnapshot child : snapshot.getChildren()) {
+            IceServerCredential cred = child.getValue(IceServerCredential.class);
+            if (cred != null && cred.url != null && !cred.url.trim().isEmpty()) {
+                list.add(cred);
+            }
+        }
+        return list;
+    }
+
     public void createSessionRequest(SessionRequest request, Runnable onSent) {
         String uid = requireUid();
         rootRef.child("users").child(uid).child("sessions").child(request.sessionId)
@@ -174,15 +230,35 @@ public class FirebaseSignalingRepository {
                 });
     }
 
-    public void markSessionHostReady(String sessionId, String hostIpv6, int hostPort) {
+    /**
+     * Host publishes its cryptographic peer authentication credentials (fingerprint, nonce, HMAC proof)
+     * and marks the session HOST_READY so the Controller can verify Host identity and initiate WebRTC.
+     */
+    public void markSessionHostReady(
+            String sessionId,
+            String hostFingerprint,
+            String hostNonce,
+            String hostAuthMac
+    ) {
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
         if (user == null) return;
         Map<String, Object> updates = new HashMap<>();
         updates.put("status", "HOST_READY");
-        updates.put("hostIpv6", hostIpv6 == null ? "" : hostIpv6);
-        updates.put("hostPort", hostPort);
+        updates.put("hostFingerprint", hostFingerprint == null ? "" : hostFingerprint);
+        updates.put("hostNonce", hostNonce == null ? "" : hostNonce);
+        updates.put("hostAuthMac", hostAuthMac == null ? "" : hostAuthMac);
         rootRef.child("users").child(user.getUid()).child("sessions").child(sessionId)
                 .updateChildren(updates);
+    }
+
+    /**
+     * Controller publishes its mutual HMAC authentication proof bound to the Host's nonce.
+     */
+    public void publishControllerAuthProof(String sessionId, String controllerAuthMac) {
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+        if (user == null) return;
+        rootRef.child("users").child(user.getUid()).child("sessions").child(sessionId)
+                .child("controllerAuthMac").setValue(controllerAuthMac);
     }
 
     public void updateSessionStatus(String sessionId, String status) {
@@ -278,8 +354,7 @@ public class FirebaseSignalingRepository {
     }
 
     public void publishIceCandidate(String sessionId, IceCandidatePayload candidate) {
-        // Hard guard: never publish relay candidates
-        if (candidate.candidate != null && candidate.candidate.contains("typ relay")) {
+        if (candidate == null || candidate.candidate == null) {
             return;
         }
         String uid = requireUid();

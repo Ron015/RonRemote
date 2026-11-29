@@ -9,7 +9,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 /**
- * Authenticated AEAD AES-256-GCM frame cipher for direct IPv6 transport.
+ * Authenticated AEAD AES-256-GCM frame cipher for WebRTC DataChannel transport.
  * Uses a 4-byte random salt + 8-byte monotonic counter as the 12-byte GCM IV
  * to guarantee nonce uniqueness and protect against replay attacks.
  */

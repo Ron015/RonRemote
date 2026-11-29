@@ -5,7 +5,7 @@ import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Strongly typed remote input command payload serialized over the encrypted IPv6 channel.
+ * Strongly typed remote input command payload serialized over the encrypted WebRTC DataChannel.
  */
 public class RemoteInputEvent {
 

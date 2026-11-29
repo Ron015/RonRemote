@@ -12,7 +12,7 @@ public class SessionHistoryEntity {
     public String sessionId;
     public String peerDeviceId;
     public String peerDeviceName;
-    public String peerIpv6;
+    public String transportMode;
     public String role; // CONTROLLER or HOST
     public long startedAt;
     public long endedAt;

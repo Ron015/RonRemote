@@ -4,25 +4,22 @@ import com.google.firebase.database.ValueEventListener;
 import com.ronremote.device_management.DeviceEntity;
 import com.ronremote.device_management.DeviceRepository;
 import com.ronremote.firebase.FirebaseSignalingRepository;
-import com.ronremote.ipv6_network.Ipv6AddressDetector;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Observes authenticated devices registered under the signed-in owner via Firebase,
- * caches them in Room, and evaluates IPv6 direct reachability metadata.
+ * Observes authenticated devices registered under the signed-in owner via Firebase
+ * and caches them in Room for rapid WebRTC session initiation.
  */
 public class DeviceDiscoveryManager {
 
     public static class DiscoveredDevice {
         public final DeviceEntity entity;
-        public final boolean hasGlobalIpv6;
         public final String reachabilityNote;
 
-        public DiscoveredDevice(DeviceEntity entity, boolean hasGlobalIpv6, String reachabilityNote) {
+        public DiscoveredDevice(DeviceEntity entity, String reachabilityNote) {
             this.entity = entity;
-            this.hasGlobalIpv6 = hasGlobalIpv6;
             this.reachabilityNote = reachabilityNote;
         }
     }
@@ -52,11 +49,10 @@ public class DeviceDiscoveryManager {
                     if (localDeviceId.equals(d.deviceId)) {
                         continue;
                     }
-                    boolean hasGua = Ipv6AddressDetector.isGlobalUnicastIpv6(d.ipv6Address);
                     String note = d.online
-                            ? "Online · Ready via Firebase Signaling"
+                            ? "Online · Ready via Firebase"
                             : "Offline";
-                    result.add(new DiscoveredDevice(d, hasGua, note));
+                    result.add(new DiscoveredDevice(d, note));
                 }
                 callback.onDevicesChanged(result);
             }
