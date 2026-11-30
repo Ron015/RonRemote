@@ -61,18 +61,24 @@ public class RemoteViewerActivity extends AppCompatActivity
 
     private SurfaceHolder activeSurfaceHolder;
     private volatile boolean receivedConfigHeader = false;
+    private final Runnable keyframeRetryTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!receivedConfigHeader && activeSurfaceHolder != null && !isFinishing() && !isDestroyed()) {
+                SessionManager.getInstance().requestRemoteKeyFrame();
+                surfaceView.postDelayed(this, 1500L);
+            }
+        }
+    };
 
     @Override
     public void surfaceCreated(@NonNull SurfaceHolder holder) {
         this.activeSurfaceHolder = holder;
+        txtStats.setText("Connected · Waiting for Host screen stream (approve MediaProjection on Host)...");
         startDecoderForSize(currentVideoW, currentVideoH);
-        // Immediately ask Host encoder to resend SPS/PPS + IDR Keyframe so video starts instantly
         SessionManager.getInstance().requestRemoteKeyFrame();
-        surfaceView.postDelayed(() -> {
-            if (!receivedConfigHeader) {
-                SessionManager.getInstance().requestRemoteKeyFrame();
-            }
-        }, 700L);
+        surfaceView.removeCallbacks(keyframeRetryTask);
+        surfaceView.postDelayed(keyframeRetryTask, 1000L);
     }
 
     private synchronized void startDecoderForSize(int width, int height) {
@@ -105,6 +111,9 @@ public class RemoteViewerActivity extends AppCompatActivity
     @Override
     public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
         activeSurfaceHolder = null;
+        if (surfaceView != null) {
+            surfaceView.removeCallbacks(keyframeRetryTask);
+        }
         if (videoDecoder != null) {
             videoDecoder.stop();
             videoDecoder = null;

@@ -34,34 +34,29 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Pure-Java WebRTC core manager responsible for:
- * - One-time thread-safe initialization of {@link PeerConnectionFactory} with low-latency H.264
- *   hardware acceleration and shared {@link EglBase} OpenGL context.
- * - Creating and configuring low-latency {@link PeerConnection} instances (Unified Plan,
- *   MAXBUNDLE, RTCP-MUX, continual ICE gathering, pre-allocated ICE candidate pool).
- * - Managing multi-subscriber {@link PeerConnection.Observer} callbacks, SDP lifecycle,
- *   pending remote ICE candidate buffering (flushed automatically once remote SDP is set),
- *   low-latency DataChannels, and optional native MediaProjection {@link VideoTrack} capture.
+ * - Thread-safe initialization of {@link PeerConnectionFactory} with H.264 hardware acceleration
+ *   and shared {@link EglBase} OpenGL context.
+ * - Deadlock-free serialized execution of all {@link PeerConnection} JNI operations on a dedicated
+ *   single-threaded executor (never holding Java monitors across native signaling_thread calls).
+ * - Multi-subscriber {@link PeerConnection.Observer} callbacks, SDP lifecycle, pending remote ICE
+ *   candidate buffering, low-latency DataChannels, and optional MediaProjection {@link VideoTrack}.
  */
 public class WebRTCManager {
 
     private static final String TAG = "WebRTCManager";
-    private static final String LOW_LATENCY_FIELD_TRIALS =
-            "WebRTC-H264HighProfile/Enabled/"
-                    + "WebRTC-FlexFEC-03-Advertised/Enabled/"
-                    + "WebRTC-ZeroPlayoutDelay/min_pacing:0ms,max_decode_queue_size:5/";
-
+    private static final String STABLE_FIELD_TRIALS = "WebRTC-H264HighProfile/Enabled/";
     private static final String SCREEN_TRACK_ID = "ronremote_screen_video";
     private static final String SCREEN_STREAM_ID = "ronremote_screen_stream";
 
     private static final AtomicBoolean FACTORY_GLOBALS_INITIALIZED = new AtomicBoolean(false);
 
-    /**
-     * Observer interface receiving normalized PeerConnection, ICE, track, and DataChannel events.
-     */
     public interface WebRTCObserver {
         default void onSignalingStateChanged(PeerConnection.SignalingState state) {}
         default void onIceConnectionStateChanged(PeerConnection.IceConnectionState state, String diagnostic) {}
@@ -80,13 +75,16 @@ public class WebRTCManager {
     }
 
     private final Context appContext;
+    private final ExecutorService rtcExecutor = Executors.newSingleThreadExecutor();
     private final CopyOnWriteArrayList<WebRTCObserver> observers = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<IceCandidate> pendingRemoteCandidates = new CopyOnWriteArrayList<>();
+    private final AtomicInteger localCandidateCount = new AtomicInteger(0);
+    private final AtomicInteger remoteCandidateCount = new AtomicInteger(0);
 
-    private EglBase eglBase;
-    private PeerConnectionFactory peerConnectionFactory;
-    private PeerConnection peerConnection;
-    private DataChannel primaryDataChannel;
+    private volatile EglBase eglBase;
+    private volatile PeerConnectionFactory peerConnectionFactory;
+    private volatile PeerConnection peerConnection;
+    private volatile DataChannel primaryDataChannel;
 
     // Optional native screen-mirroring VideoTrack pipeline
     private SurfaceTextureHelper surfaceTextureHelper;
@@ -97,54 +95,61 @@ public class WebRTCManager {
 
     private volatile boolean remoteDescriptionSet = false;
     private volatile boolean disposed = false;
-    private int localCandidateCount = 0;
 
     public WebRTCManager(Context context) {
         this.appContext = context.getApplicationContext();
-        initializePeerConnectionFactory();
+        rtcExecutor.execute(this::initializePeerConnectionFactoryInternal);
     }
 
     /**
      * Initializes global WebRTC native libraries once and creates a hardware-accelerated
-     * {@link PeerConnectionFactory} tuned for low-latency Android screen mirroring.
+     * {@link PeerConnectionFactory}. Runs safely on the serialized RTC executor.
      */
-    public synchronized void initializePeerConnectionFactory() {
+    public void initializePeerConnectionFactory() {
+        rtcExecutor.execute(this::initializePeerConnectionFactoryInternal);
+    }
+
+    private void initializePeerConnectionFactoryInternal() {
         if (peerConnectionFactory != null) {
             return;
         }
-        disposed = false;
+        try {
+            disposed = false;
+            if (FACTORY_GLOBALS_INITIALIZED.compareAndSet(false, true)) {
+                PeerConnectionFactory.InitializationOptions initOptions =
+                        PeerConnectionFactory.InitializationOptions.builder(appContext)
+                                .setFieldTrials(STABLE_FIELD_TRIALS)
+                                .setEnableInternalTracer(false)
+                                .createInitializationOptions();
+                PeerConnectionFactory.initialize(initOptions);
+            }
 
-        if (FACTORY_GLOBALS_INITIALIZED.compareAndSet(false, true)) {
-            PeerConnectionFactory.InitializationOptions initOptions =
-                    PeerConnectionFactory.InitializationOptions.builder(appContext)
-                            .setFieldTrials(LOW_LATENCY_FIELD_TRIALS)
-                            .setEnableInternalTracer(false)
-                            .createInitializationOptions();
-            PeerConnectionFactory.initialize(initOptions);
+            if (eglBase == null) {
+                eglBase = EglBase.create();
+            }
+
+            DefaultVideoEncoderFactory encoderFactory = new DefaultVideoEncoderFactory(
+                    eglBase.getEglBaseContext(),
+                    /* enableIntelVp8Encoder= */ true,
+                    /* enableH264HighProfile= */ true
+            );
+            DefaultVideoDecoderFactory decoderFactory = new DefaultVideoDecoderFactory(
+                    eglBase.getEglBaseContext()
+            );
+
+            PeerConnectionFactory.Options factoryOptions = new PeerConnectionFactory.Options();
+            factoryOptions.disableEncryption = false;
+            factoryOptions.disableNetworkMonitor = false;
+
+            peerConnectionFactory = PeerConnectionFactory.builder()
+                    .setOptions(factoryOptions)
+                    .setVideoEncoderFactory(encoderFactory)
+                    .setVideoDecoderFactory(decoderFactory)
+                    .createPeerConnectionFactory();
+        } catch (Throwable t) {
+            notifySdpError("initializePeerConnectionFactory",
+                    t.getClass().getSimpleName() + ": " + t.getMessage());
         }
-
-        if (eglBase == null) {
-            eglBase = EglBase.create();
-        }
-
-        DefaultVideoEncoderFactory encoderFactory = new DefaultVideoEncoderFactory(
-                eglBase.getEglBaseContext(),
-                /* enableIntelVp8Encoder= */ true,
-                /* enableH264HighProfile= */ true
-        );
-        DefaultVideoDecoderFactory decoderFactory = new DefaultVideoDecoderFactory(
-                eglBase.getEglBaseContext()
-        );
-
-        PeerConnectionFactory.Options factoryOptions = new PeerConnectionFactory.Options();
-        factoryOptions.disableEncryption = false;
-        factoryOptions.disableNetworkMonitor = false;
-
-        peerConnectionFactory = PeerConnectionFactory.builder()
-                .setOptions(factoryOptions)
-                .setVideoEncoderFactory(encoderFactory)
-                .setVideoDecoderFactory(decoderFactory)
-                .createPeerConnectionFactory();
     }
 
     public void addObserver(WebRTCObserver observer) {
@@ -164,7 +169,8 @@ public class WebRTCManager {
     }
 
     public EglBase.Context getEglBaseContext() {
-        return eglBase != null ? eglBase.getEglBaseContext() : null;
+        EglBase eb = this.eglBase;
+        return eb != null ? eb.getEglBaseContext() : null;
     }
 
     public PeerConnectionFactory getPeerConnectionFactory() {
@@ -175,78 +181,107 @@ public class WebRTCManager {
         return peerConnection;
     }
 
-    /**
-     * Creates a new low-latency {@link PeerConnection} using the provided ICE servers and registers
-     * the centralized {@link PeerConnection.Observer}. Any previous PeerConnection is closed first.
-     */
-    public synchronized PeerConnection createPeerConnection(List<PeerConnection.IceServer> iceServers) {
-        if (disposed || peerConnectionFactory == null) {
-            initializePeerConnectionFactory();
-        }
-        closePeerConnection();
+    public void createPeerConnection(List<PeerConnection.IceServer> iceServers) {
+        createPeerConnection(iceServers, PeerConnection.IceTransportsType.ALL, null);
+    }
 
-        List<PeerConnection.IceServer> resolvedServers =
-                (iceServers != null && !iceServers.isEmpty()) ? iceServers : buildDefaultStunServers();
-
-        PeerConnection.RTCConfiguration rtcConfig = new PeerConnection.RTCConfiguration(resolvedServers);
-        rtcConfig.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
-        rtcConfig.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
-        rtcConfig.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE;
-        rtcConfig.iceTransportsType = PeerConnection.IceTransportsType.ALL;
-        rtcConfig.continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY;
-        rtcConfig.keyType = PeerConnection.KeyType.ECDSA;
-        rtcConfig.iceCandidatePoolSize = 2;
-
-        remoteDescriptionSet = false;
-        localCandidateCount = 0;
-        pendingRemoteCandidates.clear();
-
-        peerConnection = peerConnectionFactory.createPeerConnection(rtcConfig, new InternalPeerConnectionObserver());
-        if (peerConnection == null) {
-            notifySdpError("createPeerConnection", "PeerConnectionFactory returned null PeerConnection");
-        }
-        return peerConnection;
+    public void createPeerConnection(
+            List<PeerConnection.IceServer> iceServers,
+            PeerConnection.IceTransportsType iceTransportsType
+    ) {
+        createPeerConnection(iceServers, iceTransportsType, null);
     }
 
     /**
-     * Creates an ordered reliable DataChannel (for control, input, file transfers, and encrypted frames).
+     * Creates a new low-latency {@link PeerConnection} on the serialized RTC executor and invokes
+     * {@code onCreated} once the peer connection is ready.
      */
-    public synchronized DataChannel createReliableDataChannel(String label) {
-        if (peerConnection == null) {
-            return null;
-        }
-        DataChannel.Init init = new DataChannel.Init();
-        init.ordered = true;
-        DataChannel dc = peerConnection.createDataChannel(label, init);
-        if (dc != null) {
-            bindDataChannel(dc, true);
-        }
-        return dc;
+    public void createPeerConnection(
+            List<PeerConnection.IceServer> iceServers,
+            PeerConnection.IceTransportsType iceTransportsType,
+            Runnable onCreated
+    ) {
+        rtcExecutor.execute(() -> {
+            try {
+                if (disposed || peerConnectionFactory == null) {
+                    initializePeerConnectionFactoryInternal();
+                }
+                if (peerConnectionFactory == null) {
+                    notifySdpError("createPeerConnection", "PeerConnectionFactory failed to initialize.");
+                    return;
+                }
+                closePeerConnectionInternal();
+
+                List<PeerConnection.IceServer> resolvedServers =
+                        (iceServers != null && !iceServers.isEmpty()) ? iceServers : buildDefaultStunServers();
+
+                PeerConnection.RTCConfiguration rtcConfig = new PeerConnection.RTCConfiguration(resolvedServers);
+                rtcConfig.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
+                rtcConfig.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
+                rtcConfig.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE;
+                rtcConfig.iceTransportsType = iceTransportsType != null
+                        ? iceTransportsType
+                        : PeerConnection.IceTransportsType.ALL;
+                rtcConfig.continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY;
+                rtcConfig.keyType = PeerConnection.KeyType.ECDSA;
+                rtcConfig.iceCandidatePoolSize = 2;
+
+                remoteDescriptionSet = false;
+                localCandidateCount.set(0);
+                remoteCandidateCount.set(0);
+                pendingRemoteCandidates.clear();
+
+                peerConnection = peerConnectionFactory.createPeerConnection(
+                        rtcConfig,
+                        new InternalPeerConnectionObserver()
+                );
+                if (peerConnection == null) {
+                    notifySdpError("createPeerConnection", "PeerConnectionFactory returned null PeerConnection");
+                    return;
+                }
+                if (onCreated != null) {
+                    onCreated.run();
+                }
+            } catch (Throwable t) {
+                notifySdpError("createPeerConnection",
+                        t.getClass().getSimpleName() + ": " + t.getMessage());
+            }
+        });
     }
 
-    /**
-     * Creates an unordered, low-latency DataChannel (no head-of-line blocking) suitable for
-     * real-time screen mirroring packets or telemetry updates.
-     */
-    public synchronized DataChannel createLowLatencyDataChannel(String label, int maxRetransmits) {
-        if (peerConnection == null) {
-            return null;
-        }
-        DataChannel.Init init = new DataChannel.Init();
-        init.ordered = false;
-        init.maxRetransmits = Math.max(0, maxRetransmits);
-        DataChannel dc = peerConnection.createDataChannel(label, init);
-        if (dc != null) {
-            bindDataChannel(dc, false);
-        }
-        return dc;
+    public void createReliableDataChannel(String label) {
+        rtcExecutor.execute(() -> {
+            PeerConnection pc = this.peerConnection;
+            if (pc == null) {
+                notifySdpError("createReliableDataChannel", "PeerConnection is null");
+                return;
+            }
+            DataChannel.Init init = new DataChannel.Init();
+            init.ordered = true;
+            DataChannel dc = pc.createDataChannel(label, init);
+            if (dc != null) {
+                bindDataChannel(dc, true);
+            } else {
+                notifySdpError("createReliableDataChannel", "createDataChannel returned null");
+            }
+        });
     }
 
-    /**
-     * Attaches a MediaProjection-backed {@link ScreenCapturerAndroid} as a native WebRTC
-     * {@link VideoTrack} with low-latency framerate-preservation encoding parameters.
-     */
-    public synchronized VideoTrack attachScreenCaptureTrack(
+    public void createLowLatencyDataChannel(String label, int maxRetransmits) {
+        rtcExecutor.execute(() -> {
+            PeerConnection pc = this.peerConnection;
+            if (pc == null) return;
+            DataChannel.Init init = new DataChannel.Init();
+            init.ordered = false;
+            init.maxRetransmits = Math.max(0, maxRetransmits);
+            DataChannel dc = pc.createDataChannel(label, init);
+            if (dc != null) {
+                bindDataChannel(dc, false);
+            }
+        });
+    }
+
+    public void attachScreenCaptureTrack(
             Intent mediaProjectionPermissionResultData,
             int width,
             int height,
@@ -254,49 +289,50 @@ public class WebRTCManager {
             int maxBitrateBps,
             MediaProjection.Callback projectionCallback
     ) {
-        if (peerConnectionFactory == null || peerConnection == null || mediaProjectionPermissionResultData == null) {
-            return null;
-        }
-        releaseScreenCaptureTrack();
+        rtcExecutor.execute(() -> {
+            if (peerConnectionFactory == null || peerConnection == null || mediaProjectionPermissionResultData == null) {
+                return;
+            }
+            releaseScreenCaptureTrackInternal();
 
-        MediaProjection.Callback safeCallback = projectionCallback != null
-                ? projectionCallback
-                : new MediaProjection.Callback() {
-                    @Override
-                    public void onStop() {
-                        releaseScreenCaptureTrack();
-                    }
-                };
+            MediaProjection.Callback safeCallback = projectionCallback != null
+                    ? projectionCallback
+                    : new MediaProjection.Callback() {
+                        @Override
+                        public void onStop() {
+                            releaseScreenCaptureTrack();
+                        }
+                    };
 
-        screenCapturer = new ScreenCapturerAndroid(mediaProjectionPermissionResultData, safeCallback);
-        surfaceTextureHelper = SurfaceTextureHelper.create("RonRemoteScreenCapture", eglBase.getEglBaseContext());
-        screenVideoSource = peerConnectionFactory.createVideoSource(/* isScreencast= */ true);
-        screenCapturer.initialize(surfaceTextureHelper, appContext, screenVideoSource.getCapturerObserver());
-        screenCapturer.startCapture(width, height, fps);
+            screenCapturer = new ScreenCapturerAndroid(mediaProjectionPermissionResultData, safeCallback);
+            surfaceTextureHelper = SurfaceTextureHelper.create("RonRemoteScreenCapture", eglBase.getEglBaseContext());
+            screenVideoSource = peerConnectionFactory.createVideoSource(/* isScreencast= */ true);
+            screenCapturer.initialize(surfaceTextureHelper, appContext, screenVideoSource.getCapturerObserver());
+            screenCapturer.startCapture(width, height, fps);
 
-        localScreenVideoTrack = peerConnectionFactory.createVideoTrack(SCREEN_TRACK_ID, screenVideoSource);
-        localScreenVideoTrack.setEnabled(true);
-        screenVideoSender = peerConnection.addTrack(
-                localScreenVideoTrack,
-                Collections.singletonList(SCREEN_STREAM_ID)
-        );
-        applyLowLatencyVideoBitrate(Math.max(300_000, maxBitrateBps / 4), maxBitrateBps, fps);
-        return localScreenVideoTrack;
+            localScreenVideoTrack = peerConnectionFactory.createVideoTrack(SCREEN_TRACK_ID, screenVideoSource);
+            localScreenVideoTrack.setEnabled(true);
+            screenVideoSender = peerConnection.addTrack(
+                    localScreenVideoTrack,
+                    Collections.singletonList(SCREEN_STREAM_ID)
+            );
+            applyLowLatencyVideoBitrateInternal(Math.max(300_000, maxBitrateBps / 4), maxBitrateBps, fps);
+        });
     }
 
-    /**
-     * Dynamically updates resolution/framerate of an active screen capture track without renegotiation.
-     */
-    public synchronized void updateScreenCaptureFormat(int width, int height, int fps) {
-        if (screenCapturer != null) {
-            screenCapturer.changeCaptureFormat(width, height, fps);
-        }
+    public void updateScreenCaptureFormat(int width, int height, int fps) {
+        rtcExecutor.execute(() -> {
+            if (screenCapturer != null) {
+                screenCapturer.changeCaptureFormat(width, height, fps);
+            }
+        });
     }
 
-    /**
-     * Applies low-latency bitrate and framerate-priority parameters on the active video {@link RtpSender}.
-     */
-    public synchronized void applyLowLatencyVideoBitrate(int minBitrateBps, int maxBitrateBps, int maxFramerate) {
+    public void applyLowLatencyVideoBitrate(int minBitrateBps, int maxBitrateBps, int maxFramerate) {
+        rtcExecutor.execute(() -> applyLowLatencyVideoBitrateInternal(minBitrateBps, maxBitrateBps, maxFramerate));
+    }
+
+    private void applyLowLatencyVideoBitrateInternal(int minBitrateBps, int maxBitrateBps, int maxFramerate) {
         if (screenVideoSender == null) {
             return;
         }
@@ -313,123 +349,162 @@ public class WebRTCManager {
         screenVideoSender.setParameters(params);
     }
 
-    public synchronized void createOffer(boolean iceRestart) {
-        if (peerConnection == null) {
-            notifySdpError("createOffer", "PeerConnection is not initialized");
-            return;
-        }
-        MediaConstraints constraints = buildSdpConstraints(iceRestart);
-        peerConnection.createOffer(new SimpleSdpObserver("createOffer") {
-            @Override
-            public void onCreateSuccess(SessionDescription sdp) {
-                setLocalDescriptionInternal(sdp);
+    public void createOffer(boolean iceRestart) {
+        rtcExecutor.execute(() -> {
+            PeerConnection pc = this.peerConnection;
+            if (pc == null) {
+                notifySdpError("createOffer", "PeerConnection is not initialized");
+                return;
             }
-        }, constraints);
-    }
-
-    public synchronized void createAnswer() {
-        if (peerConnection == null) {
-            notifySdpError("createAnswer", "PeerConnection is not initialized");
-            return;
-        }
-        MediaConstraints constraints = buildSdpConstraints(false);
-        peerConnection.createAnswer(new SimpleSdpObserver("createAnswer") {
-            @Override
-            public void onCreateSuccess(SessionDescription sdp) {
-                setLocalDescriptionInternal(sdp);
-            }
-        }, constraints);
-    }
-
-    private synchronized void setLocalDescriptionInternal(SessionDescription sdp) {
-        if (peerConnection == null) {
-            return;
-        }
-        peerConnection.setLocalDescription(new SimpleSdpObserver("setLocalDescription") {
-            @Override
-            public void onSetSuccess() {
-                for (WebRTCObserver observer : observers) {
-                    observer.onLocalDescriptionCreated(sdp);
+            MediaConstraints constraints = buildSdpConstraints(iceRestart);
+            pc.createOffer(new SimpleSdpObserver("createOffer") {
+                @Override
+                public void onCreateSuccess(SessionDescription sdp) {
+                    setLocalDescriptionInternal(sdp);
                 }
-            }
-        }, sdp);
+            }, constraints);
+        });
     }
 
-    public synchronized void setRemoteDescription(SessionDescription remoteSdp, Runnable onSuccess) {
-        if (peerConnection == null || remoteSdp == null) {
-            notifySdpError("setRemoteDescription", "PeerConnection or remote SDP is null");
-            return;
-        }
-        peerConnection.setRemoteDescription(new SimpleSdpObserver("setRemoteDescription") {
-            @Override
-            public void onSetSuccess() {
-                remoteDescriptionSet = true;
-                flushPendingRemoteCandidates();
-                if (onSuccess != null) {
-                    onSuccess.run();
+    public void createAnswer() {
+        rtcExecutor.execute(() -> {
+            PeerConnection pc = this.peerConnection;
+            if (pc == null) {
+                notifySdpError("createAnswer", "PeerConnection is not initialized");
+                return;
+            }
+            MediaConstraints constraints = buildSdpConstraints(false);
+            pc.createAnswer(new SimpleSdpObserver("createAnswer") {
+                @Override
+                public void onCreateSuccess(SessionDescription sdp) {
+                    setLocalDescriptionInternal(sdp);
                 }
-            }
-        }, remoteSdp);
+            }, constraints);
+        });
     }
 
-    /**
-     * Adds a remote ICE candidate immediately if remote SDP is already applied, or buffers it
-     * until {@link #setRemoteDescription(SessionDescription, Runnable)} completes.
-     */
-    public synchronized void addRemoteIceCandidate(IceCandidate candidate) {
+    private void setLocalDescriptionInternal(SessionDescription sdp) {
+        rtcExecutor.execute(() -> {
+            PeerConnection pc = this.peerConnection;
+            if (pc == null) {
+                return;
+            }
+            pc.setLocalDescription(new SimpleSdpObserver("setLocalDescription") {
+                @Override
+                public void onSetSuccess() {
+                    for (WebRTCObserver observer : observers) {
+                        observer.onLocalDescriptionCreated(sdp);
+                    }
+                }
+            }, sdp);
+        });
+    }
+
+    public void setRemoteDescription(SessionDescription remoteSdp, Runnable onSuccess) {
+        rtcExecutor.execute(() -> {
+            PeerConnection pc = this.peerConnection;
+            if (pc == null || remoteSdp == null) {
+                notifySdpError("setRemoteDescription", "PeerConnection or remote SDP is null");
+                return;
+            }
+            pc.setRemoteDescription(new SimpleSdpObserver("setRemoteDescription") {
+                @Override
+                public void onSetSuccess() {
+                    remoteDescriptionSet = true;
+                    flushPendingRemoteCandidates();
+                    if (onSuccess != null) {
+                        onSuccess.run();
+                    }
+                }
+            }, remoteSdp);
+        });
+    }
+
+    public void addRemoteIceCandidate(IceCandidate candidate) {
         if (candidate == null || candidate.sdp == null) {
             return;
         }
-        if (peerConnection != null && remoteDescriptionSet) {
-            peerConnection.addIceCandidate(candidate);
-        } else {
-            pendingRemoteCandidates.add(candidate);
-        }
+        rtcExecutor.execute(() -> {
+            PeerConnection pc = this.peerConnection;
+            if (pc != null && remoteDescriptionSet) {
+                pc.addIceCandidate(candidate);
+                remoteCandidateCount.incrementAndGet();
+            } else {
+                pendingRemoteCandidates.add(candidate);
+            }
+        });
     }
 
-    private synchronized void flushPendingRemoteCandidates() {
-        if (peerConnection == null || pendingRemoteCandidates.isEmpty()) {
-            return;
-        }
-        for (IceCandidate candidate : pendingRemoteCandidates) {
-            peerConnection.addIceCandidate(candidate);
-        }
-        pendingRemoteCandidates.clear();
+    private void flushPendingRemoteCandidates() {
+        rtcExecutor.execute(() -> {
+            PeerConnection pc = this.peerConnection;
+            if (pc == null || pendingRemoteCandidates.isEmpty()) {
+                return;
+            }
+            for (IceCandidate candidate : pendingRemoteCandidates) {
+                pc.addIceCandidate(candidate);
+                remoteCandidateCount.incrementAndGet();
+            }
+            pendingRemoteCandidates.clear();
+        });
     }
 
-    public synchronized void restartIce() {
-        if (peerConnection != null) {
-            peerConnection.restartIce();
-            createOffer(true);
-        }
+    public void restartIce() {
+        rtcExecutor.execute(() -> {
+            PeerConnection pc = this.peerConnection;
+            if (pc != null) {
+                pc.restartIce();
+                createOffer(true);
+            }
+        });
     }
 
     public void getConnectionStats(RTCStatsCollectorCallback callback) {
-        PeerConnection pc = this.peerConnection;
-        if (pc != null && callback != null) {
-            pc.getStats(callback);
-        }
+        rtcExecutor.execute(() -> {
+            PeerConnection pc = this.peerConnection;
+            if (pc != null && callback != null) {
+                pc.getStats(callback);
+            }
+        });
     }
 
-    public synchronized boolean sendPrimaryData(byte[] data) {
-        if (primaryDataChannel == null || primaryDataChannel.state() != DataChannel.State.OPEN || data == null) {
+    public boolean sendPrimaryData(byte[] data) {
+        DataChannel dc = this.primaryDataChannel;
+        if (dc == null || dc.state() != DataChannel.State.OPEN || data == null) {
             return false;
         }
-        return primaryDataChannel.send(new DataChannel.Buffer(ByteBuffer.wrap(data), true));
+        try {
+            return dc.send(new DataChannel.Buffer(ByteBuffer.wrap(data), true));
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public long getPrimaryBufferedAmount() {
         DataChannel dc = this.primaryDataChannel;
-        return dc != null ? dc.bufferedAmount() : 0L;
+        if (dc == null) return 0L;
+        try {
+            return dc.bufferedAmount();
+        } catch (Exception e) {
+            return 0L;
+        }
     }
 
     public boolean isPrimaryDataChannelOpen() {
         DataChannel dc = this.primaryDataChannel;
-        return dc != null && dc.state() == DataChannel.State.OPEN;
+        try {
+            return dc != null && dc.state() == DataChannel.State.OPEN;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public int getLocalCandidateCount() {
-        return localCandidateCount;
+        return localCandidateCount.get();
+    }
+
+    public int getRemoteCandidateCount() {
+        return remoteCandidateCount.get();
     }
 
     private void bindDataChannel(DataChannel dc, boolean setAsPrimary) {
@@ -475,14 +550,17 @@ public class WebRTCManager {
 
     public static List<PeerConnection.IceServer> buildDefaultStunServers() {
         List<PeerConnection.IceServer> servers = new ArrayList<>();
-        servers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
-        servers.add(PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer());
-        servers.add(PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer());
-        servers.add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer());
+        for (String url : IceServerConfigManager.DEFAULT_STUN_URLS) {
+            servers.add(PeerConnection.IceServer.builder(url).createIceServer());
+        }
         return servers;
     }
 
-    public synchronized void releaseScreenCaptureTrack() {
+    public void releaseScreenCaptureTrack() {
+        rtcExecutor.execute(this::releaseScreenCaptureTrackInternal);
+    }
+
+    private void releaseScreenCaptureTrackInternal() {
         if (screenCapturer != null) {
             try {
                 screenCapturer.stopCapture();
@@ -508,14 +586,14 @@ public class WebRTCManager {
         screenVideoSender = null;
     }
 
-    /**
-     * Closes the active PeerConnection, DataChannel, and capture track while keeping
-     * {@link PeerConnectionFactory} and {@link EglBase} warm for immediate reconnection.
-     */
-    public synchronized void closePeerConnection() {
+    public void closePeerConnection() {
+        rtcExecutor.execute(this::closePeerConnectionInternal);
+    }
+
+    private void closePeerConnectionInternal() {
         remoteDescriptionSet = false;
         pendingRemoteCandidates.clear();
-        releaseScreenCaptureTrack();
+        releaseScreenCaptureTrackInternal();
 
         if (primaryDataChannel != null) {
             try {
@@ -534,21 +612,20 @@ public class WebRTCManager {
         }
     }
 
-    /**
-     * Completely disposes the PeerConnection, PeerConnectionFactory, and shared EglBase.
-     */
-    public synchronized void release() {
-        disposed = true;
-        closePeerConnection();
-        clearObservers();
-        if (peerConnectionFactory != null) {
-            peerConnectionFactory.dispose();
-            peerConnectionFactory = null;
-        }
-        if (eglBase != null) {
-            eglBase.release();
-            eglBase = null;
-        }
+    public void release() {
+        rtcExecutor.execute(() -> {
+            disposed = true;
+            closePeerConnectionInternal();
+            clearObservers();
+            if (peerConnectionFactory != null) {
+                peerConnectionFactory.dispose();
+                peerConnectionFactory = null;
+            }
+            if (eglBase != null) {
+                eglBase.release();
+                eglBase = null;
+            }
+        });
     }
 
     private void notifySdpError(String operation, String error) {
@@ -569,15 +646,19 @@ public class WebRTCManager {
         @Override
         public void onIceConnectionChange(PeerConnection.IceConnectionState newState) {
             String diagnostic;
+            int localCount = localCandidateCount.get();
+            int remoteCount = remoteCandidateCount.get();
             if (newState == PeerConnection.IceConnectionState.CONNECTED
                     || newState == PeerConnection.IceConnectionState.COMPLETED) {
-                diagnostic = "WebRTC link established via Firebase signaling (" + localCandidateCount + " ICE candidates).";
+                diagnostic = "WebRTC link established (ICE local=" + localCount + ", remote=" + remoteCount + ").";
             } else if (newState == PeerConnection.IceConnectionState.FAILED) {
-                diagnostic = "WebRTC ICE negotiation failed. Add TURN credentials in Firebase webrtcConfig/iceServers or tap Retry.";
+                diagnostic = "WebRTC ICE negotiation failed (local=" + localCount + ", remote=" + remoteCount
+                        + "). Configure a TURN server in Security Settings or connect both phones on Wi-Fi.";
             } else if (newState == PeerConnection.IceConnectionState.DISCONNECTED) {
                 diagnostic = "WebRTC peer disconnected; awaiting ICE recovery...";
             } else {
-                diagnostic = "Firebase WebRTC ICE state: " + newState.name();
+                diagnostic = "WebRTC ICE: " + newState.name()
+                        + " (candidates local=" + localCount + ", remote=" + remoteCount + ")";
             }
             for (WebRTCObserver observer : observers) {
                 observer.onIceConnectionStateChanged(newState, diagnostic);
@@ -606,7 +687,7 @@ public class WebRTCManager {
             if (iceCandidate == null || iceCandidate.sdp == null) {
                 return;
             }
-            localCandidateCount++;
+            localCandidateCount.incrementAndGet();
             for (WebRTCObserver observer : observers) {
                 observer.onLocalIceCandidate(iceCandidate);
             }

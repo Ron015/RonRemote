@@ -1,5 +1,8 @@
 package com.ronremote.firebase;
 
+import android.os.Handler;
+import android.os.Looper;
+
 import androidx.annotation.NonNull;
 
 import com.google.firebase.auth.FirebaseAuth;
@@ -17,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Firebase Realtime Database repository handling:
@@ -98,6 +102,11 @@ public class FirebaseSignalingRepository {
         void onRemoteSdpOffer(String sdp);
         void onRemoteSdpAnswer(String sdp);
         void onRemoteIceCandidate(IceCandidatePayload candidate);
+        default void onSignalingError(String error) {}
+    }
+
+    public interface SignalingErrorCallback {
+        void onError(String message);
     }
 
     private final DatabaseReference rootRef;
@@ -170,7 +179,8 @@ public class FirebaseSignalingRepository {
     }
 
     /**
-     * Fetches optional user-configured or app-wide WebRTC STUN/TURN ICE server credentials from Firebase.
+     * Fetches optional user-configured WebRTC STUN/TURN ICE server credentials from Firebase
+     * with a strict 2-second timeout fallback so WebRTC setup can never hang waiting for config.
      */
     public void fetchIceServerCredentials(IceCredentialsCallback callback) {
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
@@ -178,33 +188,31 @@ public class FirebaseSignalingRepository {
             callback.onLoaded(new ArrayList<>());
             return;
         }
+        final AtomicBoolean completed = new AtomicBoolean(false);
+        final Handler timeoutHandler = new Handler(Looper.getMainLooper());
+        final Runnable timeoutTask = () -> {
+            if (completed.compareAndSet(false, true)) {
+                callback.onLoaded(new ArrayList<>());
+            }
+        };
+        timeoutHandler.postDelayed(timeoutTask, 2_000L);
+
         rootRef.child("users").child(user.getUid()).child("webrtcConfig").child("iceServers")
                 .addListenerForSingleValueEvent(new ValueEventListener() {
                     @Override
                     public void onDataChange(@NonNull DataSnapshot snapshot) {
-                        List<IceServerCredential> list = parseIceCredentials(snapshot);
-                        if (!list.isEmpty()) {
-                            callback.onLoaded(list);
-                        } else {
-                            // Fallback to global authenticated webrtcConfig/iceServers if configured
-                            rootRef.child("webrtcConfig").child("iceServers")
-                                    .addListenerForSingleValueEvent(new ValueEventListener() {
-                                        @Override
-                                        public void onDataChange(@NonNull DataSnapshot globalSnap) {
-                                            callback.onLoaded(parseIceCredentials(globalSnap));
-                                        }
-
-                                        @Override
-                                        public void onCancelled(@NonNull DatabaseError error) {
-                                            callback.onLoaded(new ArrayList<>());
-                                        }
-                                    });
+                        timeoutHandler.removeCallbacks(timeoutTask);
+                        if (completed.compareAndSet(false, true)) {
+                            callback.onLoaded(parseIceCredentials(snapshot));
                         }
                     }
 
                     @Override
                     public void onCancelled(@NonNull DatabaseError error) {
-                        callback.onLoaded(new ArrayList<>());
+                        timeoutHandler.removeCallbacks(timeoutTask);
+                        if (completed.compareAndSet(false, true)) {
+                            callback.onLoaded(new ArrayList<>());
+                        }
                     }
                 });
     }
@@ -219,6 +227,41 @@ public class FirebaseSignalingRepository {
             }
         }
         return list;
+    }
+
+    /**
+     * Saves user-configured STUN/TURN ICE server credentials to Firebase Realtime Database
+     * under users/$uid/webrtcConfig/iceServers so all devices on the account share them.
+     */
+    public void saveIceServerCredentials(
+            List<IceServerCredential> credentials,
+            Runnable onSuccess,
+            Runnable onError
+    ) {
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+        if (user == null) {
+            if (onError != null) onError.run();
+            return;
+        }
+        DatabaseReference ref = rootRef.child("users").child(user.getUid())
+                .child("webrtcConfig").child("iceServers");
+        if (credentials == null || credentials.isEmpty()) {
+            ref.removeValue()
+                    .addOnSuccessListener(unused -> {
+                        if (onSuccess != null) onSuccess.run();
+                    })
+                    .addOnFailureListener(e -> {
+                        if (onError != null) onError.run();
+                    });
+            return;
+        }
+        ref.setValue(credentials)
+                .addOnSuccessListener(unused -> {
+                    if (onSuccess != null) onSuccess.run();
+                })
+                .addOnFailureListener(e -> {
+                    if (onError != null) onError.run();
+                });
     }
 
     public void createSessionRequest(SessionRequest request, Runnable onSent) {
@@ -333,35 +376,79 @@ public class FirebaseSignalingRepository {
         }
     }
 
-    public void publishSdpOffer(String sessionId, String senderDeviceId, String sdp) {
+    public void publishSdpOffer(
+            String sessionId,
+            String senderDeviceId,
+            String sdp,
+            Runnable onSuccess,
+            SignalingErrorCallback onError
+    ) {
         String uid = requireUid();
         DatabaseReference ref = rootRef.child("users").child(uid).child("signaling").child(sessionId);
         Map<String, Object> updates = new HashMap<>();
         updates.put("senderDeviceId", senderDeviceId);
         updates.put("sdpOffer", sdp);
         updates.put("updatedAt", System.currentTimeMillis());
-        ref.updateChildren(updates);
+        ref.updateChildren(updates)
+                .addOnSuccessListener(unused -> {
+                    if (onSuccess != null) onSuccess.run();
+                })
+                .addOnFailureListener(e -> {
+                    if (onError != null) onError.onError("Firebase rejected SDP Offer: " + e.getMessage());
+                });
     }
 
-    public void publishSdpAnswer(String sessionId, String senderDeviceId, String sdp) {
+    public void publishSdpAnswer(
+            String sessionId,
+            String senderDeviceId,
+            String sdp,
+            Runnable onSuccess,
+            SignalingErrorCallback onError
+    ) {
         String uid = requireUid();
         DatabaseReference ref = rootRef.child("users").child(uid).child("signaling").child(sessionId);
         Map<String, Object> updates = new HashMap<>();
         updates.put("senderDeviceId", senderDeviceId);
         updates.put("sdpAnswer", sdp);
         updates.put("updatedAt", System.currentTimeMillis());
-        ref.updateChildren(updates);
+        ref.updateChildren(updates)
+                .addOnSuccessListener(unused -> {
+                    if (onSuccess != null) onSuccess.run();
+                })
+                .addOnFailureListener(e -> {
+                    if (onError != null) onError.onError("Firebase rejected SDP Answer: " + e.getMessage());
+                });
     }
 
-    public void publishIceCandidate(String sessionId, IceCandidatePayload candidate) {
+    /**
+     * Publishes an ICE candidate atomically alongside senderDeviceId & updatedAt so Firebase
+     * Realtime Database validation rules always pass even if ICE fires before SDP completes.
+     */
+    public void publishIceCandidate(
+            String sessionId,
+            IceCandidatePayload candidate,
+            SignalingErrorCallback onError
+    ) {
         if (candidate == null || candidate.candidate == null) {
             return;
         }
         String uid = requireUid();
         DatabaseReference ref = rootRef.child("users").child(uid).child("signaling").child(sessionId);
-        ref.child("senderDeviceId").setValue(candidate.senderDeviceId);
-        ref.child("updatedAt").setValue(System.currentTimeMillis());
-        ref.child("iceCandidates").push().setValue(candidate);
+        String candKey = ref.child("iceCandidates").push().getKey();
+        if (candKey == null) {
+            return;
+        }
+        if (candidate.sdpMid == null) {
+            candidate.sdpMid = "0";
+        }
+        Map<String, Object> updates = new HashMap<>();
+        updates.put("senderDeviceId", candidate.senderDeviceId);
+        updates.put("updatedAt", System.currentTimeMillis());
+        updates.put("iceCandidates/" + candKey, candidate);
+        ref.updateChildren(updates)
+                .addOnFailureListener(e -> {
+                    if (onError != null) onError.onError("Firebase rejected ICE candidate: " + e.getMessage());
+                });
     }
 
     public ValueEventListener observeWebRtcSignaling(
@@ -399,7 +486,10 @@ public class FirebaseSignalingRepository {
                 }
             }
 
-            @Override public void onCancelled(@NonNull DatabaseError error) {}
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {
+                listener.onSignalingError("Firebase signaling read error: " + error.getMessage());
+            }
         };
         ref.addValueEventListener(valueListener);
         return valueListener;
@@ -414,8 +504,19 @@ public class FirebaseSignalingRepository {
     }
 
     public void clearSessionSignaling(String sessionId) {
+        clearSessionSignaling(sessionId, null);
+    }
+
+    public void clearSessionSignaling(String sessionId, Runnable onComplete) {
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
-        if (user == null) return;
-        rootRef.child("users").child(user.getUid()).child("signaling").child(sessionId).removeValue();
+        if (user == null) {
+            if (onComplete != null) onComplete.run();
+            return;
+        }
+        rootRef.child("users").child(user.getUid()).child("signaling").child(sessionId)
+                .removeValue()
+                .addOnCompleteListener(task -> {
+                    if (onComplete != null) onComplete.run();
+                });
     }
 }

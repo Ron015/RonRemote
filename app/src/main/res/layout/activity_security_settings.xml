@@ -157,14 +157,97 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:text="Configure Android Accessibility Service" />
+        </LinearLayout>
 
-            <Button
-                android:id="@+id/btn_save_security"
-                style="@style/RonButtonPrimary"
+        <!-- WebRTC ICE / STUN / TURN Servers Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_surface_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="WebRTC ICE Servers (STUN / TURN)"
+                android:textColor="@color/purple_accent_bright"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txt_ice_server_summary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:text="Save Settings" />
+                android:layout_marginTop="6dp"
+                android:fontFamily="monospace"
+                android:text="Active ICE: 5 Default STUN · 0 Custom"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/input_ice_server_url"
+                style="@style/RonInput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:hint="Custom STUN/TURN URL (e.g. turn:host:3478)"
+                android:inputType="textUri"
+                android:singleLine="true" />
+
+            <EditText
+                android:id="@+id/input_ice_username"
+                style="@style/RonInput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:hint="TURN Username (optional for STUN)"
+                android:inputType="textNoSuggestions"
+                android:singleLine="true" />
+
+            <EditText
+                android:id="@+id/input_ice_credential"
+                style="@style/RonInput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:hint="TURN Credential / Password (optional)"
+                android:inputType="textPassword"
+                android:singleLine="true" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switch_force_turn_relay"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:checked="false"
+                android:text="Force TURN Relay Only (Strict NAT / Firewall)"
+                android:textColor="@color/text_primary" />
+
+            <Button
+                android:id="@+id/btn_sync_ice_servers"
+                style="@style/RonButtonSecondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Save &amp; Sync ICE Server to Firebase" />
+
+            <Button
+                android:id="@+id/btn_reset_ice_servers"
+                style="@style/RonButtonSecondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Reset to Built-In Default STUN Servers" />
         </LinearLayout>
+
+        <Button
+            android:id="@+id/btn_save_security"
+            style="@style/RonButtonPrimary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="Save All Settings" />
     </LinearLayout>
 </ScrollView>

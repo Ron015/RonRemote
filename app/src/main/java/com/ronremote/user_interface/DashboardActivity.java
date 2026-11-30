@@ -2,9 +2,7 @@ package com.ronremote.user_interface;
 
 import android.Manifest;
 import android.app.Activity;
-import android.content.Context;
 import android.content.Intent;
-import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.widget.TextView;
@@ -22,6 +20,7 @@ import com.ronremote.authentication.AuthRepository;
 import com.ronremote.device_management.DeviceEntity;
 import com.ronremote.device_management.DeviceRepository;
 import com.ronremote.firebase.FirebaseSignalingRepository;
+import com.ronremote.screen_capture.MediaProjectionController;
 import com.ronremote.screen_capture.ScreenCaptureService;
 import com.ronremote.security.CompatUtils;
 import com.ronremote.session_management.HostKeepAliveService;
@@ -192,9 +191,11 @@ public class DashboardActivity extends AppCompatActivity {
     }
 
     private void requestMediaProjectionConsent() {
-        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-        if (mpm != null) {
-            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
+        Intent captureIntent = MediaProjectionController.createScreenCaptureIntent(this);
+        if (captureIntent != null) {
+            startActivityForResult(captureIntent, REQ_MEDIA_PROJECTION);
+        } else {
+            Toast.makeText(this, "MediaProjection API is unavailable on this device.", Toast.LENGTH_SHORT).show();
         }
     }
 

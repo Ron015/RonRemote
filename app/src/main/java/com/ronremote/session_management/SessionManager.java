@@ -95,7 +95,9 @@ public class SessionManager {
     private WebRtcPeerManager webRtcManager;
     private SessionCipher sessionCipher;
     private ScheduledFuture<?> heartbeatFuture;
+    private ScheduledFuture<?> connectionWatchdogFuture;
     private volatile boolean webRtcDataChannelOpen = false;
+    private volatile String lastSignalingStage = "";
     private H264VideoEncoder activeEncoder;
     private SessionObserver observer;
     private ValueEventListener activeSessionStatusListener;
@@ -232,6 +234,7 @@ public class SessionManager {
     public void initiateControllerSession(DeviceEntity targetDevice) {
         clearSessionStatusListener();
         stopHeartbeatLoop();
+        stopConnectionWatchdog();
         if (webRtcManager != null) {
             webRtcManager.close();
         }
@@ -239,6 +242,7 @@ public class SessionManager {
         sessionCipher = null;
         controllerWebRtcStarted.set(false);
         webRtcDataChannelOpen = false;
+        lastSignalingStage = "";
 
         this.peerDevice = targetDevice;
         this.activeRole = "CONTROLLER";
@@ -332,9 +336,11 @@ public class SessionManager {
     public void acceptIncomingHostSession(FirebaseSignalingRepository.SessionRequest request) {
         clearSessionStatusListener();
         stopHeartbeatLoop();
+        stopConnectionWatchdog();
         reassemblyMap.clear();
         sessionCipher = null;
         webRtcDataChannelOpen = false;
+        lastSignalingStage = "";
 
         if (System.currentTimeMillis() > request.expiresAt) {
             signalingRepo.updateSessionStatus(request.sessionId, "EXPIRED");
@@ -405,10 +411,14 @@ public class SessionManager {
                         "Waiting for " + peerDevice.deviceName + " to approve...");
                 return;
             }
-            signalingRepo.clearSessionSignaling(activeSessionId);
-            signalingRepo.updateSessionStatus(activeSessionId, "WEBRTC_RETRY");
-            notifyState("Retrying via Firebase", "Re-negotiating WebRTC peer connection via Firebase...");
-            signalingRepo.fetchIceServerCredentials(creds -> startWebRtcSessionInternal(true, creds));
+            stopConnectionWatchdog();
+            notifyState("Retrying via Firebase", "Clearing old signaling & re-negotiating WebRTC via Firebase...");
+            final String sid = activeSessionId;
+            signalingRepo.clearSessionSignaling(sid, () -> {
+                if (!sid.equals(activeSessionId)) return;
+                signalingRepo.updateSessionStatus(sid, "WEBRTC_RETRY");
+                signalingRepo.fetchIceServerCredentials(creds -> startWebRtcSessionInternal(true, creds));
+            });
         }
     }
 
@@ -420,6 +430,7 @@ public class SessionManager {
         if (webRtcManager == null) {
             webRtcManager = new WebRtcPeerManager(appContext, signalingRepo);
         }
+        startConnectionWatchdog();
         webRtcManager.startSession(
                 activeSessionId,
                 keystoreManager.getOrCreateLocalDeviceId(),
@@ -427,13 +438,23 @@ public class SessionManager {
                 iceCredentials,
                 new WebRtcPeerManager.WebRtcListener() {
                     @Override
+                    public void onSignalingProgress(String stage, String detail) {
+                        lastSignalingStage = stage + ": " + detail;
+                        if (!webRtcDataChannelOpen) {
+                            notifyState(stage, detail);
+                        }
+                    }
+
+                    @Override
                     public void onIceStateChanged(PeerConnection.IceConnectionState state, String diagnostic) {
+                        lastSignalingStage = "ICE " + state.name() + ": " + diagnostic;
                         if (state == PeerConnection.IceConnectionState.FAILED) {
+                            stopConnectionWatchdog();
                             if (observer != null) {
                                 observer.onDiagnosticFailure(new ChannelProtocol.DiagnosticResult(
                                         ChannelProtocol.DiagnosticCode.ICE_NEGOTIATION_FAILED,
                                         diagnostic,
-                                        "Tap Retry Connection below, or configure TURN credentials in Firebase webrtcConfig/iceServers for strict symmetric NAT networks."
+                                        "Tap Retry Connection, put both phones on the same Wi-Fi, or add a TURN server in Security Settings -> WebRTC ICE Servers."
                                 ));
                             }
                         } else if (!webRtcDataChannelOpen) {
@@ -448,6 +469,7 @@ public class SessionManager {
 
                     @Override
                     public void onDataChannelOpen() {
+                        stopConnectionWatchdog();
                         webRtcDataChannelOpen = true;
                         startHeartbeatLoop();
                         notifyState("Connected (Firebase WebRTC)",
@@ -458,7 +480,44 @@ public class SessionManager {
                             activeEncoder.resendConfigAndKeyFrame();
                         }
                     }
+
+                    @Override
+                    public void onWebRtcError(String stage, String error) {
+                        stopConnectionWatchdog();
+                        if (observer != null) {
+                            observer.onDiagnosticFailure(new ChannelProtocol.DiagnosticResult(
+                                    ChannelProtocol.DiagnosticCode.ICE_NEGOTIATION_FAILED,
+                                    "WebRTC error during " + stage + ": " + error,
+                                    "Verify Firebase Realtime Database rules are updated from firebase/database.rules.json, then tap Retry Connection."
+                            ));
+                        }
+                    }
                 });
+    }
+
+    private void startConnectionWatchdog() {
+        stopConnectionWatchdog();
+        connectionWatchdogFuture = heartbeatScheduler.schedule(() -> {
+            if (!webRtcDataChannelOpen && activeSessionId != null && observer != null) {
+                int localCands = webRtcManager != null ? webRtcManager.getLocalCandidateCount() : 0;
+                int remoteCands = webRtcManager != null ? webRtcManager.getRemoteCandidateCount() : 0;
+                String stageNote = lastSignalingStage.isEmpty() ? "Waiting for signaling" : lastSignalingStage;
+                observer.onDiagnosticFailure(new ChannelProtocol.DiagnosticResult(
+                        ChannelProtocol.DiagnosticCode.CONNECTION_TIMEOUT,
+                        "WebRTC timed out after 25s.\nLast stage: " + stageNote
+                                + "\nICE candidates exchanged: local=" + localCands + ", remote=" + remoteCands,
+                        "1) Ensure both devices have updated APK & Firebase Realtime Database rules.\n"
+                                + "2) If on cellular/different networks, add a TURN server in Security Settings -> WebRTC ICE Servers, or tap Retry Connection."
+                ));
+            }
+        }, 25, TimeUnit.SECONDS);
+    }
+
+    private void stopConnectionWatchdog() {
+        if (connectionWatchdogFuture != null) {
+            connectionWatchdogFuture.cancel(true);
+            connectionWatchdogFuture = null;
+        }
     }
 
     private void startHeartbeatLoop() {
@@ -689,6 +748,7 @@ public class SessionManager {
     public void disconnectActiveSession(String reason) {
         clearSessionStatusListener();
         stopHeartbeatLoop();
+        stopConnectionWatchdog();
         RonRemoteAccessibilityService.setSessionAuthorized(false);
         audioManager.stop();
         reassemblyMap.clear();

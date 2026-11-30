@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Hardware-accelerated H.264 MediaCodec decoder rendering received frames directly onto a SurfaceView.
+ * Synchronizes codec lifecycle and guards buffer capacity so network resizes or late joins never stall.
  */
 public class H264VideoDecoder {
 
@@ -20,6 +21,7 @@ public class H264VideoDecoder {
 
     private final ExecutorService outputExecutor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final Object codecLock = new Object();
 
     private MediaCodec decoder;
     private DecoderStatsListener statsListener;
@@ -28,42 +30,62 @@ public class H264VideoDecoder {
     private int renderedInWindow = 0;
     private int droppedFrames = 0;
     private long windowStartMs = 0;
+    private volatile boolean configReceived = false;
 
     public void start(Surface outputSurface, int width, int height, DecoderStatsListener listener) throws Exception {
         stop();
-        this.videoWidth = width;
-        this.videoHeight = height;
-        this.statsListener = listener;
+        synchronized (codecLock) {
+            this.videoWidth = width;
+            this.videoHeight = height;
+            this.statsListener = listener;
+            this.configReceived = false;
 
-        MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
-        decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-        decoder.configure(format, outputSurface, null, 0);
-        decoder.start();
+            MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(width * height, 1024 * 1024));
+            decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            decoder.configure(format, outputSurface, null, 0);
+            decoder.start();
 
-        running.set(true);
-        windowStartMs = System.currentTimeMillis();
-        outputExecutor.execute(this::renderOutputLoop);
+            running.set(true);
+            windowStartMs = System.currentTimeMillis();
+            outputExecutor.execute(this::renderOutputLoop);
+        }
     }
 
     public void queueNalUnit(byte[] nalData, long presentationTimeUs, boolean isConfig) {
-        if (!running.get() || decoder == null || nalData == null || nalData.length == 0) {
+        if (!running.get() || nalData == null || nalData.length == 0) {
             return;
         }
-        try {
-            int inIdx = decoder.dequeueInputBuffer(8_000);
-            if (inIdx >= 0) {
-                ByteBuffer inputBuf = decoder.getInputBuffer(inIdx);
-                if (inputBuf != null) {
-                    inputBuf.clear();
-                    inputBuf.put(nalData);
-                    int flags = isConfig ? MediaCodec.BUFFER_FLAG_CODEC_CONFIG : 0;
-                    decoder.queueInputBuffer(inIdx, 0, nalData.length, presentationTimeUs, flags);
+        if (isConfig) {
+            configReceived = true;
+        } else if (!configReceived) {
+            return;
+        }
+        synchronized (codecLock) {
+            if (!running.get() || decoder == null) {
+                return;
+            }
+            try {
+                int inIdx = decoder.dequeueInputBuffer(8_000);
+                if (inIdx >= 0) {
+                    ByteBuffer inputBuf = decoder.getInputBuffer(inIdx);
+                    if (inputBuf != null) {
+                        inputBuf.clear();
+                        if (nalData.length <= inputBuf.remaining()) {
+                            inputBuf.put(nalData);
+                            int flags = isConfig ? MediaCodec.BUFFER_FLAG_CODEC_CONFIG : 0;
+                            decoder.queueInputBuffer(inIdx, 0, nalData.length, presentationTimeUs, flags);
+                        } else {
+                            decoder.queueInputBuffer(inIdx, 0, 0, presentationTimeUs, 0);
+                            droppedFrames++;
+                        }
+                    }
+                } else {
+                    droppedFrames++;
                 }
-            } else {
+            } catch (Exception e) {
                 droppedFrames++;
             }
-        } catch (Exception e) {
-            droppedFrames++;
         }
     }
 
@@ -71,9 +93,15 @@ public class H264VideoDecoder {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         while (running.get()) {
             try {
-                int outIdx = decoder.dequeueOutputBuffer(info, 10_000);
+                MediaCodec codec;
+                synchronized (codecLock) {
+                    codec = this.decoder;
+                }
+                if (codec == null) break;
+
+                int outIdx = codec.dequeueOutputBuffer(info, 10_000);
                 if (outIdx >= 0) {
-                    decoder.releaseOutputBuffer(outIdx, true);
+                    codec.releaseOutputBuffer(outIdx, true);
                     renderedInWindow++;
                     long now = System.currentTimeMillis();
                     long elapsed = now - windowStartMs;
@@ -86,7 +114,7 @@ public class H264VideoDecoder {
                         windowStartMs = now;
                     }
                 } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    MediaFormat outFmt = decoder.getOutputFormat();
+                    MediaFormat outFmt = codec.getOutputFormat();
                     if (outFmt.containsKey(MediaFormat.KEY_WIDTH)) {
                         videoWidth = outFmt.getInteger(MediaFormat.KEY_WIDTH);
                     }
@@ -101,14 +129,17 @@ public class H264VideoDecoder {
 
     public void stop() {
         running.set(false);
-        if (decoder != null) {
-            try {
-                decoder.stop();
-            } catch (Exception ignored) {}
-            try {
-                decoder.release();
-            } catch (Exception ignored) {}
-            decoder = null;
+        synchronized (codecLock) {
+            configReceived = false;
+            if (decoder != null) {
+                try {
+                    decoder.stop();
+                } catch (Exception ignored) {}
+                try {
+                    decoder.release();
+                } catch (Exception ignored) {}
+                decoder = null;
+            }
         }
     }
 }

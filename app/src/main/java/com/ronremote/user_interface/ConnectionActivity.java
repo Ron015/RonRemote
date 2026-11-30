@@ -15,6 +15,8 @@ import com.ronremote.webrtc_signaling.ChannelProtocol;
 
 /**
  * Screen 6: Firebase Signaling, Credential Token Exchange & WebRTC Peer Connection Screen.
+ * Displays live step-by-step WebRTC signaling progress and automatically launches the Remote Screen
+ * Viewer as soon as the encrypted WebRTC DataChannel connects.
  */
 public class ConnectionActivity extends AppCompatActivity implements SessionManager.SessionObserver {
 
@@ -26,6 +28,7 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
     private Button btnOpenViewer;
     private Button btnOpenFiles;
     private Button btnRetry;
+    private boolean autoOpenedViewer = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -55,6 +58,7 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
 
         btnRetry.setOnClickListener(v -> {
             btnRetry.setEnabled(false);
+            autoOpenedViewer = false;
             SessionManager.getInstance().retryFirebaseWebRtcConnection();
         });
 
@@ -68,18 +72,29 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        SessionManager.getInstance().setObserver(this);
+        if (SessionManager.getInstance().isConnected()) {
+            btnOpenViewer.setEnabled(true);
+            btnOpenFiles.setEnabled(true);
+            btnRetry.setEnabled(false);
+        }
+    }
+
+    @Override
     public void onStateChanged(String stateLabel, String detail) {
         runOnUiThread(() -> {
             txtState.setText(stateLabel);
             txtDiagnostic.setText(detail);
-            boolean ready = stateLabel.startsWith("Connected");
+            boolean ready = stateLabel != null && stateLabel.startsWith("Connected");
             btnOpenViewer.setEnabled(ready);
             btnOpenFiles.setEnabled(ready);
-            if (stateLabel.startsWith("Connecting") || stateLabel.startsWith("Retrying")) {
-                btnRetry.setEnabled(true);
-            }
-            if (ready) {
-                btnRetry.setEnabled(false);
+            btnRetry.setEnabled(!ready);
+
+            if (ready && !autoOpenedViewer && !isFinishing() && !isDestroyed()) {
+                autoOpenedViewer = true;
+                startActivity(new Intent(ConnectionActivity.this, RemoteViewerActivity.class));
             }
         });
     }
@@ -88,7 +103,7 @@ public class ConnectionActivity extends AppCompatActivity implements SessionMana
     public void onDiagnosticFailure(ChannelProtocol.DiagnosticResult diagnostic) {
         runOnUiThread(() -> {
             txtState.setText("Connection Issue: " + diagnostic.code.name());
-            txtDiagnostic.setText(diagnostic.summary + "\n\nNext Step: " + diagnostic.remediation);
+            txtDiagnostic.setText(diagnostic.summary + "\n\nNext Step:\n" + diagnostic.remediation);
             btnOpenViewer.setEnabled(false);
             btnOpenFiles.setEnabled(false);
             btnRetry.setEnabled(true);

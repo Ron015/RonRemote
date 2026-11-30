@@ -10,61 +10,80 @@ import org.webrtc.IceCandidate;
 import org.webrtc.PeerConnection;
 import org.webrtc.SessionDescription;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Firebase-signaled WebRTC session coordinator backed by {@link WebRTCManager}.
- * - Fetches ICE/STUN/TURN credentials from Firebase Realtime Database (merged with public STUN defaults).
- * - Exchanges SDP Offers, SDP Answers, and ICE candidates strictly via Firebase Realtime Database.
- * - Delegates PeerConnectionFactory initialization, low-latency PeerConnection setup, pending ICE
- *   candidate buffering, and PeerConnection.Observer lifecycle to {@link WebRTCManager}.
+ * Firebase-signaled WebRTC session coordinator backed by {@link WebRTCManager} and
+ * {@link IceServerConfigManager}. Reports every signaling stage and error live to the UI.
  */
 public class WebRtcPeerManager {
 
     public interface WebRtcListener {
+        void onSignalingProgress(String stage, String detail);
         void onIceStateChanged(PeerConnection.IceConnectionState state, String diagnostic);
         void onDataChannelMessage(byte[] data);
         void onDataChannelOpen();
+        void onWebRtcError(String stage, String error);
     }
 
     private static final String PRIMARY_DATA_CHANNEL_LABEL = "ronremote-firebase-rtc";
 
     private final FirebaseSignalingRepository signalingRepo;
+    private final IceServerConfigManager iceServerConfigManager;
     private final WebRTCManager webRtcManager;
     private ValueEventListener signalingListener;
     private WebRtcListener listener;
 
-    private String sessionId;
-    private String localDeviceId;
-    private boolean isInitiator;
+    private volatile String sessionId;
+    private volatile String localDeviceId;
+    private volatile boolean isInitiator;
+    private volatile boolean remoteSdpApplied = false;
 
     private final WebRTCManager.WebRTCObserver rtcObserver = new WebRTCManager.WebRTCObserver() {
         @Override
         public void onLocalIceCandidate(IceCandidate candidate) {
-            if (sessionId == null || candidate == null || candidate.sdp == null) {
+            String sid = sessionId;
+            if (sid == null || candidate == null || candidate.sdp == null) {
                 return;
             }
             signalingRepo.publishIceCandidate(
-                    sessionId,
+                    sid,
                     new FirebaseSignalingRepository.IceCandidatePayload(
-                            candidate.sdpMid,
+                            candidate.sdpMid != null ? candidate.sdpMid : "0",
                             candidate.sdpMLineIndex,
                             candidate.sdp,
                             localDeviceId
-                    )
+                    ),
+                    err -> notifyError("publishIceCandidate", err)
             );
         }
 
         @Override
         public void onLocalDescriptionCreated(SessionDescription sdp) {
-            if (sessionId == null || sdp == null) {
+            String sid = sessionId;
+            if (sid == null || sdp == null) {
                 return;
             }
             if (sdp.type == SessionDescription.Type.OFFER) {
-                signalingRepo.publishSdpOffer(sessionId, localDeviceId, sdp.description);
+                notifyProgress("Sending Offer", "Publishing WebRTC SDP Offer via Firebase...");
+                signalingRepo.publishSdpOffer(
+                        sid,
+                        localDeviceId,
+                        sdp.description,
+                        () -> notifyProgress("Waiting for Host Answer",
+                                "SDP Offer sent via Firebase. Waiting for Host device to reply with SDP Answer..."),
+                        err -> notifyError("publishSdpOffer", err)
+                );
             } else if (sdp.type == SessionDescription.Type.ANSWER) {
-                signalingRepo.publishSdpAnswer(sessionId, localDeviceId, sdp.description);
+                notifyProgress("Sending Answer", "Publishing WebRTC SDP Answer via Firebase...");
+                signalingRepo.publishSdpAnswer(
+                        sid,
+                        localDeviceId,
+                        sdp.description,
+                        () -> notifyProgress("Exchanging ICE",
+                                "SDP Answer sent. Negotiating WebRTC ICE candidates..."),
+                        err -> notifyError("publishSdpAnswer", err)
+                );
             }
         }
 
@@ -88,10 +107,16 @@ public class WebRtcPeerManager {
                 listener.onDataChannelMessage(data);
             }
         }
+
+        @Override
+        public void onSdpError(String operation, String error) {
+            notifyError(operation, error);
+        }
     };
 
     public WebRtcPeerManager(Context context, FirebaseSignalingRepository signalingRepo) {
         this.signalingRepo = signalingRepo;
+        this.iceServerConfigManager = new IceServerConfigManager(context);
         this.webRtcManager = new WebRTCManager(context);
         this.webRtcManager.addObserver(rtcObserver);
     }
@@ -112,64 +137,84 @@ public class WebRtcPeerManager {
         this.localDeviceId = localDeviceId;
         this.isInitiator = isInitiator;
         this.listener = listener;
+        this.remoteSdpApplied = false;
 
-        List<PeerConnection.IceServer> iceServers = buildIceServers(firebaseIceCredentials);
-        PeerConnection peerConnection = webRtcManager.createPeerConnection(iceServers);
+        List<PeerConnection.IceServer> iceServers =
+                iceServerConfigManager.buildMergedIceServers(firebaseIceCredentials);
+        PeerConnection.IceTransportsType transportsType =
+                iceServerConfigManager.getEffectiveIceTransportsType(firebaseIceCredentials);
 
-        if (isInitiator && peerConnection != null) {
-            webRtcManager.createReliableDataChannel(PRIMARY_DATA_CHANNEL_LABEL);
-            webRtcManager.createOffer(false);
-        }
+        notifyProgress("Initializing WebRTC",
+                "Creating PeerConnection with " + iceServers.size() + " ICE server(s)...");
 
-        signalingListener = signalingRepo.observeWebRtcSignaling(
-                sessionId,
-                localDeviceId,
-                new FirebaseSignalingRepository.WebRtcSignalingListener() {
-                    @Override
-                    public void onRemoteSdpOffer(String sdp) {
-                        if (!WebRtcPeerManager.this.isInitiator) {
-                            SessionDescription offer = new SessionDescription(SessionDescription.Type.OFFER, sdp);
-                            webRtcManager.setRemoteDescription(offer, webRtcManager::createAnswer);
+        webRtcManager.createPeerConnection(iceServers, transportsType, () -> {
+            if (isInitiator) {
+                notifyProgress("Creating SDP Offer",
+                        "Opening encrypted DataChannel & generating WebRTC Offer...");
+                webRtcManager.createReliableDataChannel(PRIMARY_DATA_CHANNEL_LABEL);
+                webRtcManager.createOffer(false);
+            } else {
+                notifyProgress("Host WebRTC Ready",
+                        "Listening on Firebase for Controller SDP Offer...");
+            }
+
+            signalingListener = signalingRepo.observeWebRtcSignaling(
+                    sessionId,
+                    localDeviceId,
+                    new FirebaseSignalingRepository.WebRtcSignalingListener() {
+                        @Override
+                        public void onRemoteSdpOffer(String sdp) {
+                            if (!WebRtcPeerManager.this.isInitiator && !remoteSdpApplied) {
+                                remoteSdpApplied = true;
+                                notifyProgress("Offer Received",
+                                        "Controller SDP Offer received via Firebase. Creating SDP Answer...");
+                                SessionDescription offer = new SessionDescription(SessionDescription.Type.OFFER, sdp);
+                                webRtcManager.setRemoteDescription(offer, webRtcManager::createAnswer);
+                            }
                         }
-                    }
 
-                    @Override
-                    public void onRemoteSdpAnswer(String sdp) {
-                        if (WebRtcPeerManager.this.isInitiator) {
-                            SessionDescription answer = new SessionDescription(SessionDescription.Type.ANSWER, sdp);
-                            webRtcManager.setRemoteDescription(answer, null);
+                        @Override
+                        public void onRemoteSdpAnswer(String sdp) {
+                            if (WebRtcPeerManager.this.isInitiator && !remoteSdpApplied) {
+                                remoteSdpApplied = true;
+                                notifyProgress("Answer Received",
+                                        "Host SDP Answer received! Exchanging ICE candidates & opening channel...");
+                                SessionDescription answer = new SessionDescription(SessionDescription.Type.ANSWER, sdp);
+                                webRtcManager.setRemoteDescription(answer, null);
+                            }
                         }
-                    }
 
-                    @Override
-                    public void onRemoteIceCandidate(FirebaseSignalingRepository.IceCandidatePayload payload) {
-                        if (payload != null && payload.candidate != null) {
-                            webRtcManager.addRemoteIceCandidate(new IceCandidate(
-                                    payload.sdpMid, payload.sdpMLineIndex, payload.candidate));
+                        @Override
+                        public void onRemoteIceCandidate(FirebaseSignalingRepository.IceCandidatePayload payload) {
+                            if (payload != null && payload.candidate != null) {
+                                webRtcManager.addRemoteIceCandidate(new IceCandidate(
+                                        payload.sdpMid != null ? payload.sdpMid : "0",
+                                        payload.sdpMLineIndex,
+                                        payload.candidate
+                                ));
+                            }
                         }
-                    }
-                });
+
+                        @Override
+                        public void onSignalingError(String error) {
+                            notifyError("observeWebRtcSignaling", error);
+                        }
+                    });
+        });
     }
 
-    private List<PeerConnection.IceServer> buildIceServers(
-            List<FirebaseSignalingRepository.IceServerCredential> firebaseCreds
-    ) {
-        List<PeerConnection.IceServer> servers = new ArrayList<>();
-        if (firebaseCreds != null) {
-            for (FirebaseSignalingRepository.IceServerCredential cred : firebaseCreds) {
-                if (cred == null || cred.url == null || cred.url.trim().isEmpty()) continue;
-                PeerConnection.IceServer.Builder builder = PeerConnection.IceServer.builder(cred.url.trim());
-                if (cred.username != null && !cred.username.isEmpty()) {
-                    builder.setUsername(cred.username);
-                }
-                if (cred.credential != null && !cred.credential.isEmpty()) {
-                    builder.setPassword(cred.credential);
-                }
-                servers.add(builder.createIceServer());
-            }
+    private void notifyProgress(String stage, String detail) {
+        WebRtcListener l = this.listener;
+        if (l != null) {
+            l.onSignalingProgress(stage, detail);
         }
-        servers.addAll(WebRTCManager.buildDefaultStunServers());
-        return servers;
+    }
+
+    private void notifyError(String stage, String error) {
+        WebRtcListener l = this.listener;
+        if (l != null) {
+            l.onWebRtcError(stage, error);
+        }
     }
 
     public boolean sendDataChannelBytes(byte[] data) {
@@ -184,11 +229,20 @@ public class WebRtcPeerManager {
         return webRtcManager.isPrimaryDataChannelOpen();
     }
 
+    public int getLocalCandidateCount() {
+        return webRtcManager.getLocalCandidateCount();
+    }
+
+    public int getRemoteCandidateCount() {
+        return webRtcManager.getRemoteCandidateCount();
+    }
+
     private void closePeerOnly() {
         if (sessionId != null && signalingListener != null) {
             signalingRepo.removeWebRtcSignalingListener(sessionId, signalingListener);
             signalingListener = null;
         }
+        remoteSdpApplied = false;
         webRtcManager.closePeerConnection();
     }
 

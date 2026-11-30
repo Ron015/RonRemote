@@ -3,18 +3,11 @@ package com.ronremote.screen_capture;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.Service;
-import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
-import android.hardware.display.DisplayManager;
-import android.hardware.display.VirtualDisplay;
-import android.media.projection.MediaProjection;
-import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.IBinder;
-import android.util.DisplayMetrics;
 import android.view.Surface;
-import android.view.WindowManager;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
@@ -29,9 +22,9 @@ import com.ronremote.video_encoder.QualityPreset;
 import java.nio.ByteBuffer;
 
 /**
- * Android Foreground Service managing MediaProjection screen capture, VirtualDisplay lifecycle,
- * H.264 hardware encoding, screen rotation reconfiguration, and visible active-session notifications
- * with one-tap Disconnect controls. Fully compliant with Android 6.0 (API 23) through Android 15 (API 35).
+ * Android Foreground Service managing MediaProjection screen capture via {@link MediaProjectionController},
+ * zero-downtime VirtualDisplay resizing (Android 14/15 compliant), H.264 hardware encoding,
+ * screen rotation reconfiguration, and visible active-session notifications with Disconnect control.
  */
 public class ScreenCaptureService extends Service {
 
@@ -50,12 +43,17 @@ public class ScreenCaptureService extends Service {
         return capturing;
     }
 
-    private MediaProjection mediaProjection;
-    private VirtualDisplay virtualDisplay;
+    private MediaProjectionController projectionController;
     private H264VideoEncoder encoder;
     private QualityPreset activePreset = QualityPreset.BALANCED;
     private String peerName = "Remote Peer";
     private int lastOrientation = Configuration.ORIENTATION_UNDEFINED;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        projectionController = new MediaProjectionController(this);
+    }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -76,7 +74,7 @@ public class ScreenCaptureService extends Service {
             String presetStr = intent.getStringExtra(EXTRA_PRESET_NAME);
             if (presetStr != null) {
                 activePreset = QualityPreset.valueOf(presetStr);
-                reconfigurePipeline();
+                reconfigurePipeline(0, 0);
             }
             return START_STICKY;
         }
@@ -91,6 +89,7 @@ public class ScreenCaptureService extends Service {
                 activePreset = QualityPreset.valueOf(presetStr);
             }
 
+            // Mandatory on Android 10–15: startForeground(MEDIA_PROJECTION) MUST precede getMediaProjection()
             Notification notification = buildActiveSessionNotification();
             CompatUtils.startForegroundWithTypesCompat(
                     this, NOTIFICATION_ID, notification, true, true
@@ -126,50 +125,57 @@ public class ScreenCaptureService extends Service {
     }
 
     private void startMediaProjection(int resultCode, Intent data) {
-        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-        if (mpm == null) {
+        if (projectionController == null) {
+            projectionController = new MediaProjectionController(this);
+        }
+        boolean started = projectionController.startProjection(resultCode, data,
+                new MediaProjectionController.ProjectionListener() {
+                    @Override
+                    public void onProjectionStopped() {
+                        tearDownCapture();
+                        stopForeground(true);
+                        stopSelf();
+                    }
+
+                    @Override
+                    public void onCapturedContentResized(int width, int height) {
+                        reconfigurePipeline(width, height);
+                    }
+
+                    @Override
+                    public void onCapturedContentVisibilityChanged(boolean isVisible) {
+                        if (isVisible && encoder != null) {
+                            encoder.resendConfigAndKeyFrame();
+                        }
+                    }
+                });
+
+        if (!started) {
+            stopForeground(true);
             stopSelf();
             return;
         }
-        mediaProjection = mpm.getMediaProjection(resultCode, data);
-        if (mediaProjection == null) {
-            stopSelf();
-            return;
-        }
-        // Mandatory MediaProjection.Callback (enforced on Android 14 / API 34+)
-        mediaProjection.registerCallback(new MediaProjection.Callback() {
-            @Override
-            public void onStop() {
-                tearDownCapture();
-                stopForeground(true);
-                stopSelf();
-            }
-        }, null);
 
         lastOrientation = getResources().getConfiguration().orientation;
-        reconfigurePipeline();
+        reconfigurePipeline(0, 0);
     }
 
-    private void reconfigurePipeline() {
-        if (mediaProjection == null) return;
-        if (virtualDisplay != null) {
-            virtualDisplay.release();
-            virtualDisplay = null;
+    private synchronized void reconfigurePipeline(int overrideWidth, int overrideHeight) {
+        if (projectionController == null || !projectionController.isActive()) {
+            return;
         }
+
         if (encoder != null) {
             encoder.stop();
+            encoder = null;
         }
 
-        DisplayMetrics metrics = new DisplayMetrics();
-        WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-        if (wm != null) {
-            wm.getDefaultDisplay().getRealMetrics(metrics);
-        } else {
-            metrics = getResources().getDisplayMetrics();
-        }
+        MediaProjectionController.DisplaySize displaySize = MediaProjectionController.getRealDisplaySize(this);
+        int sourceWidth = overrideWidth > 0 ? overrideWidth : displaySize.widthPx;
+        int sourceHeight = overrideHeight > 0 ? overrideHeight : displaySize.heightPx;
 
         QualityPreset.StreamConfig config = new QualityPreset.StreamConfig(
-                activePreset, metrics.widthPixels, metrics.heightPixels
+                activePreset, sourceWidth, sourceHeight
         );
 
         encoder = new H264VideoEncoder();
@@ -194,20 +200,21 @@ public class ScreenCaptureService extends Service {
                 }
             });
 
-            virtualDisplay = mediaProjection.createVirtualDisplay(
-                    "RonRemote-VirtualDisplay",
+            // Creates VirtualDisplay once, or resizes & swaps Surface in-place (Android 14/15 compliant)
+            boolean attached = projectionController.attachOrUpdateSurface(
+                    inputSurface,
                     config.customWidth,
                     config.customHeight,
-                    metrics.densityDpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    inputSurface,
-                    null,
-                    null
+                    displaySize.densityDpi
             );
+            if (!attached) {
+                throw new IllegalStateException("Failed to attach MediaProjection VirtualDisplay surface");
+            }
             capturing = true;
             SessionManager.getInstance().attachActiveEncoder(encoder);
         } catch (Exception e) {
             tearDownCapture();
+            stopForeground(true);
             stopSelf();
         }
     }
@@ -217,26 +224,19 @@ public class ScreenCaptureService extends Service {
         super.onConfigurationChanged(newConfig);
         if (newConfig.orientation != lastOrientation) {
             lastOrientation = newConfig.orientation;
-            reconfigurePipeline();
+            reconfigurePipeline(0, 0);
         }
     }
 
-    private void tearDownCapture() {
+    private synchronized void tearDownCapture() {
         capturing = false;
         SessionManager.getInstance().attachActiveEncoder(null);
-        if (virtualDisplay != null) {
-            virtualDisplay.release();
-            virtualDisplay = null;
-        }
         if (encoder != null) {
             encoder.stop();
             encoder = null;
         }
-        if (mediaProjection != null) {
-            try {
-                mediaProjection.stop();
-            } catch (Exception ignored) {}
-            mediaProjection = null;
+        if (projectionController != null) {
+            projectionController.stopProjection();
         }
     }
 

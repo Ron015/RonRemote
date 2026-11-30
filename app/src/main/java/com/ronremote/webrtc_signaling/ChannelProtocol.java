@@ -17,6 +17,7 @@ public final class ChannelProtocol {
     public enum DiagnosticCode {
         CONNECTED,
         ICE_NEGOTIATION_FAILED,
+        CONNECTION_TIMEOUT,
         PEER_AUTH_FAILED,
         SESSION_EXPIRED,
         SIGNALING_ERROR,
